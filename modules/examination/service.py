@@ -311,6 +311,9 @@ class ExaminationService:
             exam_type=exam_type_str,
         )
         self.db.add(examination)
+        score_for_best = body.score if body.score is not None else body.total_score
+        if score_for_best is not None:
+            await self._update_user_best_score(examination.user_id, float(score_for_best))
         await self.db.commit()
         await self.db.refresh(examination)
         examination.questions = filtered_question_items
@@ -375,6 +378,10 @@ class ExaminationService:
                 if hasattr(body.exam_type, "value")
                 else str(body.exam_type)
             )
+
+        score_for_best = body.score if body.score is not None else body.total_score
+        if score_for_best is not None:
+            await self._update_user_best_score(examination.user_id, float(score_for_best))
 
         await self.db.commit()
         await self.db.refresh(examination)

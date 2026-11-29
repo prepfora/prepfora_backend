@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, Query, Path, Body
+from fastapi import APIRouter, Depends, Query, Path, Body, UploadFile, File
 from common.classes.return_type import ReturnType
+from common.exceptions.api_exception import APIException
 from common.exceptions.bad_request_exception import BadRequestException
 from common.logger import logger
 from modules.questions.service import get_questions_service, QuestionsService
+from modules.user.controller import require_admin_access
 from modules.questions.schema import (
     ExamType,
     QuestionSingleResponse,
@@ -12,12 +14,39 @@ from modules.questions.schema import (
     CreateCustomQuestion,
     UpdateCustomQuestion,
     CustomQuestionReturn,
+    CsvQuestionUploadResponse,
 )
 
 router = APIRouter(
     prefix="/questions",
     tags=["Questions"],
 )
+
+admin_questions_router = APIRouter(
+    prefix="/admin/questions",
+    tags=["Admin Questions"],
+    responses={403: {"description": "Forbidden"}},
+)
+
+
+@router.post("/upload-csv", response_model=ReturnType[CsvQuestionUploadResponse], status_code=201)
+@admin_questions_router.post("/upload-csv", response_model=ReturnType[CsvQuestionUploadResponse], status_code=201)
+async def upload_questions_csv(
+    file: UploadFile = File(..., description="CSV file containing questions matching the Question DB structure"),
+    _admin: dict = Depends(require_admin_access),
+    service: QuestionsService = Depends(get_questions_service),
+) -> ReturnType[CsvQuestionUploadResponse]:
+    """
+    Admin-only endpoint to bulk-upload questions from a CSV file.
+    Validates each row against the Question DB structure before inserting.
+    """
+    try:
+        return await service.upload_questions_csv(file)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to upload questions CSV: " + str(e))
+        raise BadRequestException(str(e))
 
 
 @router.get("/random", response_model=ReturnType[QuestionSingleResponse], status_code=200)

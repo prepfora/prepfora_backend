@@ -11,7 +11,7 @@ from common.exceptions.forbidden_exception import ForbiddenException
 from common.logger import logger
 from common.services.auth import verify_access_token
 from models.admin_model import Admin
-from modules.user.schema import UserDetailResponse, UserListItemResponse
+from modules.user.schema import UserBestScoreResponse, UserDetailResponse, UserListItemResponse
 from modules.user.service import (
     UserManagementService,
     get_user_management_service,
@@ -93,7 +93,47 @@ async def get_all_users(
         raise BadRequestException(str(e))
 
 
-# 2. Get user by ID (with total exams, mock, practice, and badges)
+# 2. Get current user's best score
+@router.get("/best-score", response_model=ReturnType[UserBestScoreResponse], status_code=200)
+@router.get("/me/best-score", response_model=ReturnType[UserBestScoreResponse], status_code=200)
+async def get_my_best_score(
+    auth_data: dict = Depends(verify_access_token),
+    service: UserManagementService = Depends(get_user_management_service),
+) -> ReturnType[UserBestScoreResponse]:
+    """
+    Get the authenticated user's best score.
+    """
+    try:
+        user_id = UUID(str(auth_data.get("sub")))
+        return await service.get_user_best_score(user_id)
+    except APIException:
+        raise
+    except (ValueError, TypeError):
+        raise BadRequestException("Invalid user ID in token")
+    except Exception as e:
+        logger.error(f"Failed to fetch best score: {e}")
+        raise BadRequestException(str(e))
+
+
+@router.get("/{id}/best-score", response_model=ReturnType[UserBestScoreResponse], status_code=200)
+@admin_users_router.get("/{id}/best-score", response_model=ReturnType[UserBestScoreResponse], status_code=200)
+async def get_user_best_score(
+    id: UUID,
+    service: UserManagementService = Depends(get_user_management_service),
+) -> ReturnType[UserBestScoreResponse]:
+    """
+    Get a user's best score by user ID.
+    """
+    try:
+        return await service.get_user_best_score(id)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch best score for user {id}: {e}")
+        raise BadRequestException(str(e))
+
+
+# 3. Get user by ID (with total exams, mock, practice, and badges)
 @router.get("/{id}", response_model=ReturnType[UserDetailResponse], status_code=200)
 @admin_users_router.get("/{id}", response_model=ReturnType[UserDetailResponse], status_code=200)
 async def get_user_by_id(

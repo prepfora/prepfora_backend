@@ -66,3 +66,11 @@ class UserDetailResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class UserBestScoreResponse(BaseModel):
+    user_id: uuid.UUID
+    best_score: int = 0
+
+    class Config:
+        from_attributes = True
