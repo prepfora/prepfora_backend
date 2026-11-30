@@ -16,6 +16,7 @@ from models.user_badge_model import UserBadge
 from models.user_model import User
 from modules.user.schema import (
     UserBadgeResponse,
+    UserBestScoreResponse,
     UserDetailResponse,
     UserListItemResponse,
 )
@@ -209,6 +210,30 @@ class UserManagementService:
             raise
         except Exception as e:
             logger.error(f"Error in get_user_by_id: {e}")
+            raise InternalServerException(str(e))
+
+    async def get_user_best_score(self, user_id: UUID) -> ReturnType[UserBestScoreResponse]:
+        """
+        Retrieves the best score for a given user.
+        """
+        try:
+            user_stmt = select(User).where(User.id == user_id, User.isDeleted == False)
+            user = (await self.db.execute(user_stmt)).scalars().first()
+            if user is None:
+                raise NotFoundException(f"User with ID '{user_id}' not found")
+
+            return ReturnType[UserBestScoreResponse](
+                success=True,
+                message="User best score retrieved successfully",
+                data=UserBestScoreResponse(
+                    user_id=user.id,
+                    best_score=user.best_score or 0,
+                ),
+            )
+        except NotFoundException:
+            raise
+        except Exception as e:
+            logger.error(f"Error in get_user_best_score: {e}")
             raise InternalServerException(str(e))
 
 

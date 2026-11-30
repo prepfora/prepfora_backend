@@ -100,6 +100,27 @@ class CustomQuestionReturn(BaseModel):
     isDeleted: bool = False
 
 
+class CsvQuestionRow(BaseModel):
+    external_id: int | None = None
+    subject: str | None = Field(default=None, max_length=100)
+    question: str = Field(..., min_length=1)
+    option: dict[str, Any] | None = None
+    section: str | None = None
+    image: str | None = Field(default=None, max_length=255)
+    answer: str | None = None
+    solution: str | None = None
+    examtype: Literal["waec", "utme", "jamb", "neco", "post-utme"] | None = None
+    examyear: str | None = Field(default=None, max_length=50)
+    has_passage: bool | None = None
+    category: str | None = Field(default=None, max_length=100)
+
+
+class CsvQuestionUploadResponse(BaseModel):
+    total_rows: int
+    inserted_count: int
+    question_ids: list[int] = Field(default_factory=list)
+
+
 
 
 

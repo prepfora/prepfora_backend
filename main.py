@@ -13,7 +13,7 @@ from modules.faq.faq_controller import router as faq_controller
 from modules.waitlist.controller import router as waitlist_controller
 from modules.contact_message.controller import router as contact_message_controller
 from modules.universities.controller import router as universities_controller
-from modules.questions.controller import router as questions_controller
+from modules.questions.controller import router as questions_controller, admin_questions_router
 from modules.subjects.controller import router as subjects_controller
 from modules.user_auth.controller import router as auth_controller
 from modules.admin_auth.controller import router as admin_auth_controller, admin_router
@@ -29,6 +29,8 @@ from modules.leaderboard.controller import router as leaderboard_controller
 import models  # Import all models to ensure SQLAlchemy mappers are registered
 
 
+import utils.transport
+import utils.session
 ### Database initialization
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -98,6 +100,7 @@ app.include_router(waitlist_controller)
 app.include_router(contact_message_controller)
 app.include_router(universities_controller)
 app.include_router(questions_controller)
+app.include_router(admin_questions_router)
 app.include_router(subjects_controller)
 app.include_router(auth_controller)
 app.include_router(admin_auth_controller)

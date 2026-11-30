@@ -5,6 +5,4 @@ scripts/*.pid
 scripts/*checkpoint.json
 config.bat
 node_modules
-.env
-.env.*
 !.env.example

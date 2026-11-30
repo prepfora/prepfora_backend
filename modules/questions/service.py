@@ -1,7 +1,10 @@
+import csv
+import io
 import json
 from typing import Any
-from fastapi import Depends
-from sqlalchemy import select, func, or_
+from fastapi import Depends, UploadFile
+from pydantic import ValidationError
+from sqlalchemy import select, func, or_, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from common.classes.return_type import ReturnType, Pagination
 from common.database import get_db
@@ -16,6 +19,8 @@ from modules.questions.schema import (
     CreateCustomQuestion,
     UpdateCustomQuestion,
     CustomQuestionReturn,
+    CsvQuestionRow,
+    CsvQuestionUploadResponse,
 )
 
 SUBJECT_ALIASES: dict[str, list[str]] = {
@@ -582,6 +587,202 @@ class QuestionsService:
             success=True,
             message="Question deleted successfully",
             data=CustomQuestionReturn.model_validate(question),
+        )
+
+    @staticmethod
+    def _clean_csv_cell(val: str | None) -> str | None:
+        if val is None:
+            return None
+        stripped = val.strip()
+        return stripped if stripped != "" else None
+
+    @staticmethod
+    def _parse_bool_cell(val: str | None) -> bool | None:
+        cleaned = QuestionsService._clean_csv_cell(val)
+        if cleaned is None:
+            return None
+        lowered = cleaned.lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no"):
+            return False
+        raise ValueError(f"Invalid boolean value for has_passage: '{cleaned}'")
+
+    @staticmethod
+    def _parse_option_cell(row: dict[str, str | None]) -> dict[str, Any] | None:
+        raw_option = QuestionsService._clean_csv_cell(
+            row.get("option") if row.get("option") is not None else row.get("options")
+        )
+        if raw_option is not None:
+            try:
+                parsed = json.loads(raw_option)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON in 'option' column: {exc.msg}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("'option' column must be a JSON object")
+            return parsed
+
+        # Fallback: assemble option dict from option_a..option_e or a..e columns
+        assembled: dict[str, str] = {}
+        for key in ("a", "b", "c", "d", "e"):
+            cell = QuestionsService._clean_csv_cell(
+                row.get(f"option_{key}") if row.get(f"option_{key}") is not None else row.get(key)
+            )
+            if cell is not None:
+                assembled[key] = cell
+        return assembled if assembled else None
+
+    @staticmethod
+    def _parse_csv_row(row: dict[str, str | None]) -> CsvQuestionRow:
+        clean = QuestionsService._clean_csv_cell
+
+        raw_ext_id = clean(row.get("external_id"))
+        external_id: int | None = None
+        if raw_ext_id is not None:
+            try:
+                external_id = int(raw_ext_id)
+            except ValueError as exc:
+                raise ValueError(f"Invalid integer for 'external_id': '{raw_ext_id}'") from exc
+
+        examtype = clean(row.get("examtype"))
+        if examtype is not None:
+            examtype = examtype.lower()
+
+        return CsvQuestionRow(
+            external_id=external_id,
+            subject=clean(row.get("subject")),
+            question=clean(row.get("question")) or "",
+            option=QuestionsService._parse_option_cell(row),
+            section=clean(row.get("section")),
+            image=clean(row.get("image")),
+            answer=clean(row.get("answer")),
+            solution=clean(row.get("solution")),
+            examtype=examtype,  # type: ignore[arg-type]
+            examyear=clean(row.get("examyear")),
+            has_passage=QuestionsService._parse_bool_cell(row.get("has_passage")),
+            category=clean(row.get("category")),
+        )
+
+    async def upload_questions_csv(
+        self, file: UploadFile
+    ) -> ReturnType[CsvQuestionUploadResponse]:
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+
+        filename = (file.filename or "").lower()
+        content_type = (file.content_type or "").lower()
+        allowed_types = {"text/csv", "application/csv", "application/vnd.ms-excel"}
+        if not filename.endswith(".csv") and content_type not in allowed_types:
+            raise BadRequestException("Invalid file type. Please upload a CSV file.")
+
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise BadRequestException("Uploaded CSV file is empty")
+
+        try:
+            text_content = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise BadRequestException("CSV file must be UTF-8 encoded")
+
+        if not text_content.strip():
+            raise BadRequestException("Uploaded CSV file is empty")
+
+        reader = csv.DictReader(io.StringIO(text_content))
+        if not reader.fieldnames:
+            raise BadRequestException("CSV file is missing a header row")
+
+        normalized_fields = [
+            f.strip().lower() if f is not None else "" for f in reader.fieldnames
+        ]
+        reader.fieldnames = normalized_fields
+
+        if "question" not in normalized_fields:
+            raise BadRequestException("CSV header must include a 'question' column")
+
+        validated_rows: list[CsvQuestionRow] = []
+        errors: list[str] = []
+        seen_ext_keys: set[tuple[str | None, int]] = set()
+
+        for row_num, raw_row in enumerate(reader, start=2):
+            # Skip completely blank lines
+            if not any(v is not None and v.strip() != "" for v in raw_row.values()):
+                continue
+
+            try:
+                parsed = self._parse_csv_row(raw_row)
+                if parsed.external_id is not None:
+                    ext_key = (parsed.subject, parsed.external_id)
+                    if ext_key in seen_ext_keys:
+                        raise ValueError(
+                            f"Duplicate (subject={parsed.subject!r}, external_id={parsed.external_id}) in CSV"
+                        )
+                    seen_ext_keys.add(ext_key)
+                validated_rows.append(parsed)
+            except ValidationError as exc:
+                msg = "; ".join(
+                    f"{'.'.join(str(loc) for loc in e['loc'])}: {e['msg']}"
+                    for e in exc.errors()
+                )
+                errors.append(f"Row {row_num}: {msg}")
+            except ValueError as exc:
+                errors.append(f"Row {row_num}: {exc}")
+
+        if not validated_rows and not errors:
+            raise BadRequestException("CSV file contains no question rows")
+
+        if errors:
+            preview = "; ".join(errors[:10])
+            suffix = f" (and {len(errors) - 10} more)" if len(errors) > 10 else ""
+            raise BadRequestException(f"CSV validation failed: {preview}{suffix}")
+
+        # Check for existing (subject, external_id) conflicts in the database
+        ext_pairs = [
+            (r.subject, r.external_id)
+            for r in validated_rows
+            if r.external_id is not None and r.subject is not None
+        ]
+        if ext_pairs:
+            existing_stmt = select(Question.subject, Question.external_id).where(
+                tuple_(Question.subject, Question.external_id).in_(ext_pairs)
+            )
+            existing_rows = (await self.db.execute(existing_stmt)).all()
+            if existing_rows:
+                dups = ", ".join(f"({s!r}, {eid})" for s, eid in existing_rows[:5])
+                raise BadRequestException(
+                    f"Questions with matching (subject, external_id) already exist: {dups}"
+                )
+
+        questions = [
+            Question(
+                external_id=r.external_id,
+                subject=r.subject,
+                question=r.question,
+                option=r.option,
+                section=r.section,
+                image=r.image,
+                answer=r.answer,
+                solution=r.solution,
+                examtype=r.examtype,
+                examyear=r.examyear,
+                has_passage=r.has_passage,
+                category=r.category,
+            )
+            for r in validated_rows
+        ]
+        self.db.add_all(questions)
+        await self.db.flush()
+        question_ids = [q.id for q in questions]
+        await self.db.commit()
+
+        logger.info(f"Uploaded {len(question_ids)} questions via CSV")
+        return ReturnType[CsvQuestionUploadResponse](
+            success=True,
+            message=f"Successfully uploaded {len(question_ids)} question(s)",
+            data=CsvQuestionUploadResponse(
+                total_rows=len(validated_rows),
+                inserted_count=len(question_ids),
+                question_ids=question_ids,
+            ),
         )
 
 
