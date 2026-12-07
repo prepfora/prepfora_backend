@@ -26,6 +26,9 @@ from modules.user.controller import router as user_controller, admin_users_route
 from modules.badges.controller import router as badges_controller
 from modules.badges.service import BadgeService
 from modules.leaderboard.controller import router as leaderboard_controller
+from modules.payment_plan.controller import router as payment_plan_controller, admin_payment_plans_router
+from modules.payment.controller import router as payment_controller, admin_payments_router
+from modules.streaks.controller import router as streaks_controller, admin_streaks_router
 import models  # Import all models to ensure SQLAlchemy mappers are registered
 
 
@@ -114,3 +117,9 @@ app.include_router(user_controller)
 app.include_router(admin_user_controller)
 app.include_router(badges_controller)
 app.include_router(leaderboard_controller)
+app.include_router(payment_plan_controller)
+app.include_router(admin_payment_plans_router)
+app.include_router(payment_controller)
+app.include_router(admin_payments_router)
+app.include_router(streaks_controller)
+app.include_router(admin_streaks_router)

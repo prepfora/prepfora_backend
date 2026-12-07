@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     aws_secret_key: str = os.getenv("AWS_SECRET_KEY", "")
     aws_region: str = os.getenv("AWS_REGION", "eu-north-1")
     aws_bucket_name: str = os.getenv("AWS_BUCKET_NAME", "ryzly-apps")
+    paystack_secret_key: str = os.getenv("PAYSTACK_SECRET_KEY", "")
 
 
 settings = Settings()

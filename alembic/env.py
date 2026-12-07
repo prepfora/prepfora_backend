@@ -27,6 +27,8 @@ import models.answer_model
 import models.notification_model
 import models.invite_model
 import models.affiliate_model
+import models.payment_plan_model
+import models.payment_model
 
 
 # this is the Alembic Config object, which provides
