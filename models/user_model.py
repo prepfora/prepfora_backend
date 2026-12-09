@@ -12,6 +12,7 @@ from sqlalchemy.types import String, Enum as SQLEnum, Integer
 if TYPE_CHECKING:
     from models.user_badge_model import UserBadge
     from models.activity_model import Activity
+    from models.payment_model import Payment
 
 class Examination(str, Enum):
     waec = "waec"
@@ -36,7 +37,9 @@ class User(Base):
     best_score: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     profile_picture: Mapped[str | None] = mapped_column(String(255), nullable=True)
     referral_code: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    plan_expiry_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # 2. Relationship
     activities: Mapped[list["Activity"]] = relationship("Activity", back_populates="user", cascade="all, delete-orphan")
     badges: Mapped[list["UserBadge"]] = relationship("UserBadge", back_populates="user", cascade="all, delete-orphan")
+    payments: Mapped[list["Payment"]] = relationship("Payment", back_populates="user", cascade="all, delete-orphan")

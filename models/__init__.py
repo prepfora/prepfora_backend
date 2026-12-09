@@ -14,6 +14,8 @@ from models.answer_model import Answer
 from models.notification_model import Notification
 from models.invite_model import Invite
 from models.affiliate_model import Affiliate
+from models.payment_plan_model import PaymentPlan
+from models.payment_model import Payment
 
 __all__ = [
     "Admin",
@@ -32,6 +34,8 @@ __all__ = [
     "Notification",
     "Invite",
     "Affiliate",
+    "PaymentPlan",
+    "Payment",
 ]
 
 
