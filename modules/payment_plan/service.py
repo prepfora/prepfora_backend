@@ -41,6 +41,7 @@ class PaymentPlanService:
                 description=payload.description.strip(),
                 benefits=[b.strip() for b in payload.benefits if b.strip()],
                 duration=payload.duration,
+                amount=payload.amount,
                 is_active=payload.is_active,
             )
             self.db.add(plan)

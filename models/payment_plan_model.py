@@ -2,7 +2,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import Boolean
+from sqlalchemy import Boolean, Float
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Enum as SQLEnum, String
@@ -34,6 +34,7 @@ class PaymentPlan(Base):
         SQLEnum(PlanDuration, name="plan_duration"),
         nullable=False,
     )
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     # Relationships
