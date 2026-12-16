@@ -32,8 +32,6 @@ from modules.streaks.controller import router as streaks_controller, admin_strea
 import models  # Import all models to ensure SQLAlchemy mappers are registered
 
 
-import utils.transport
-import utils.session
 ### Database initialization
 @asynccontextmanager
 async def lifespan(app: FastAPI):

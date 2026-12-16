@@ -22,3 +22,4 @@ class Question(Base):
     examyear: Mapped[str | None] = mapped_column(String(50), nullable=True)
     has_passage: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     category: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(255), nullable=True)

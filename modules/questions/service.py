@@ -428,6 +428,7 @@ class QuestionsService:
             examyear=body.examyear,
             has_passage=body.has_passage,
             category=body.category,
+            topic=body.topic,
         )
         self.db.add(question)
         await self.db.commit()
@@ -555,6 +556,8 @@ class QuestionsService:
             question.has_passage = body.has_passage
         if body.category is not None:
             question.category = body.category
+        if body.topic is not None:
+            question.topic = body.topic
 
         await self.db.commit()
         await self.db.refresh(question)
@@ -661,6 +664,7 @@ class QuestionsService:
             examyear=clean(row.get("examyear")),
             has_passage=QuestionsService._parse_bool_cell(row.get("has_passage")),
             category=clean(row.get("category")),
+            topic=clean(row.get("topic")),
         )
 
     async def upload_questions_csv(
@@ -766,6 +770,7 @@ class QuestionsService:
                 examyear=r.examyear,
                 has_passage=r.has_passage,
                 category=r.category,
+                topic=r.topic,
             )
             for r in validated_rows
         ]

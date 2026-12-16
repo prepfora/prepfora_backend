@@ -30,6 +30,7 @@ class QuestionItem(BaseModel):
     hasPassage: int | bool | None = None
     has_passage: bool | None = None
     category: str | None = None
+    topic: str | None = None
 
 
 class QuestionsByIdsRequest(BaseModel):
@@ -64,6 +65,7 @@ class CreateCustomQuestion(BaseModel):
     examyear: str | None = None
     has_passage: bool | None = None
     category: str | None = None
+    topic: str | None = None
 
 
 class UpdateCustomQuestion(BaseModel):
@@ -78,6 +80,7 @@ class UpdateCustomQuestion(BaseModel):
     examyear: str | None = None
     has_passage: bool | None = None
     category: str | None = None
+    topic: str | None = None
 
 
 class CustomQuestionReturn(BaseModel):
@@ -95,6 +98,7 @@ class CustomQuestionReturn(BaseModel):
     examyear: str | None = None
     has_passage: bool | None = None
     category: str | None = None
+    topic: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     isDeleted: bool = False
@@ -113,6 +117,7 @@ class CsvQuestionRow(BaseModel):
     examyear: str | None = Field(default=None, max_length=50)
     has_passage: bool | None = None
     category: str | None = Field(default=None, max_length=100)
+    topic: str | None = Field(default=None, max_length=255)
 
 
 class CsvQuestionUploadResponse(BaseModel):
