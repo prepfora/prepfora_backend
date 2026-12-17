@@ -34,7 +34,7 @@ DEFAULT_BADGES: list[dict] = [
         "code": BadgeCode.PROFILE_COMPLETE,
         "title": "Profile Pioneer",
         "description": "Signed up and successfully set up your profile.",
-        "image": "",
+        "image": "https://ryzly-apps.s3.eu-north-1.amazonaws.com/badges/profile_complete.png",
         "points_required": 0,
         "is_active": True,
     },
@@ -42,7 +42,7 @@ DEFAULT_BADGES: list[dict] = [
         "code": BadgeCode.FIRST_PRACTICE,
         "title": "First Practice",
         "description": "Completed your first practice exercise.",
-        "image": "",
+        "image": "https://ryzly-apps.s3.eu-north-1.amazonaws.com/badges/first_practice.png",
         "points_required": 0,
         "is_active": True,
     },
@@ -50,7 +50,7 @@ DEFAULT_BADGES: list[dict] = [
         "code": BadgeCode.FIVE_PRACTICES,
         "title": "Practice Pro",
         "description": "Completed 5 practice exercises.",
-        "image": "",
+        "image": "https://ryzly-apps.s3.eu-north-1.amazonaws.com/badges/five_practices.png",
         "points_required": 0,
         "is_active": True,
     },
@@ -58,7 +58,7 @@ DEFAULT_BADGES: list[dict] = [
         "code": BadgeCode.MOCK_300_CLUB,
         "title": "300+ Mock Champion",
         "description": "Scored 300 or higher in a mock examination.",
-        "image": "",
+        "image": "https://ryzly-apps.s3.eu-north-1.amazonaws.com/badges/mock_300_club.png",
         "points_required": 300,
         "is_active": True,
     },
@@ -66,7 +66,7 @@ DEFAULT_BADGES: list[dict] = [
         "code": BadgeCode.TEN_DAY_STREAK,
         "title": "10-Day Consistency Streak",
         "description": "Submitted a practice or mock exam for 10 consecutive days.",
-        "image": "",
+        "image": "https://ryzly-apps.s3.eu-north-1.amazonaws.com/badges/ten_day_streak.png",
         "points_required": 0,
         "is_active": True,
     },
@@ -135,9 +135,13 @@ class BadgeService:
                 )
                 self.db.add(badge)
                 changed = True
-            elif badge.code is None:
-                badge.code = spec["code"]
-                changed = True
+            else:
+                if badge.code is None:
+                    badge.code = spec["code"]
+                    changed = True
+                if not (badge.image or "").strip() and spec["image"]:
+                    badge.image = spec["image"]
+                    changed = True
             created_or_existing.append(badge)
 
         if changed:

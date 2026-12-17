@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from common.exceptions.api_exception import APIException
+from common.logger import logger
 from contextlib import asynccontextmanager
 from common.database import Base, engine, AsyncSessionLocal
 from dotenv import load_dotenv
@@ -24,7 +25,7 @@ from modules.analytics.controller import router as analytics_controller
 from modules.affiliate.controller import router as affiliate_controller
 from modules.user.controller import router as user_controller, admin_users_router as admin_user_controller
 from modules.badges.controller import router as badges_controller
-from modules.badges.service import BadgeService
+from scripts.seed_badges import seed_badges_in_session
 from modules.leaderboard.controller import router as leaderboard_controller
 from modules.payment_plan.controller import router as payment_plan_controller, admin_payment_plans_router
 from modules.payment.controller import router as payment_controller, admin_payments_router
@@ -38,7 +39,18 @@ async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     async with AsyncSessionLocal() as session:
-        await BadgeService(session).seed_default_badges()
+        results = await seed_badges_in_session(session)
+        created = sum(1 for r in results if r["status"] == "created")
+        updated = sum(1 for r in results if r["status"].startswith("updated"))
+        if created or updated:
+            logger.info(
+                f"Startup badge seeder completed: {created} created, {updated} updated, "
+                f"{len(results) - created - updated} unchanged."
+            )
+        else:
+            logger.info(
+                f"Startup badge seeder: all {len(results)} default badges already exist."
+            )
     yield
     await engine.dispose()
 

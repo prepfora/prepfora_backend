@@ -1,5 +1,5 @@
 from uuid import UUID
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,8 @@ from modules.affiliate.schema import AffiliateAnalyticsResponse, ReferredUserRes
 from modules.affiliate.service import AffiliateService, get_affiliate_service
 from modules.analytics.schema import AdminAnalyticsResponse, GlobalExamPerformanceResponse
 from modules.analytics.service import AnalyticsService, get_analytics_service
+from modules.examination.schema import ExaminationAnalyticsResponse
+from modules.examination.service import ExaminationService, get_examination_service
 
 
 async def require_admin_access(
@@ -100,6 +102,29 @@ async def get_global_exam_performance(
         raise
     except Exception as e:
         logger.error(f"Failed to get global exam performance: {e}")
+        raise BadRequestException(str(e))
+
+
+@router.get("/examination/{id}", response_model=ReturnType[ExaminationAnalyticsResponse], status_code=200)
+async def get_examination_analytics_in_analytics(
+    id: UUID = Path(..., description="Examination ID"),
+    user_id: UUID | None = Query(None, description="Optional user ID to verify examination ownership"),
+    subject: str | None = Query(
+        None,
+        description="Optional subject filter (e.g. english, mathematics, physics) to scope analytics and topic gaps to a specific subject",
+    ),
+    service: ExaminationService = Depends(get_examination_service),
+) -> ReturnType[ExaminationAnalyticsResponse]:
+    """
+    Detailed per-subject analytics for a particular examination, including total score,
+    AI strategy advice, per-subject breakdown, and topic gaps.
+    """
+    try:
+        return await service.get_examination_analytics(id, user_id=user_id, subject=subject)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get examination analytics: {e}")
         raise BadRequestException(str(e))
 
 
