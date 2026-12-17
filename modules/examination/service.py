@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import re
 from fastapi import Depends
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
@@ -7,6 +9,7 @@ from common.classes.return_type import ReturnType, Pagination
 from common.database import get_db
 from common.logger import logger
 from common.exceptions.bad_request_exception import BadRequestException
+from common.exceptions.not_found_expection import NotFoundException
 import json
 import uuid
 from sqlalchemy.orm.attributes import flag_modified
@@ -14,7 +17,12 @@ from models.examination_model import Examination
 from models.answer_model import Answer
 from models.question_model import Question
 from models.user_model import User
-from modules.questions.service import get_subject_variants, get_examtype_variants, QuestionsService
+from modules.questions.service import (
+    canonicalize_subject,
+    get_subject_variants,
+    get_examtype_variants,
+    QuestionsService,
+)
 from modules.questions.schema import QuestionItem
 from modules.badges.schema import BadgeResponse
 from modules.badges.service import BadgeService
@@ -29,7 +37,307 @@ from modules.examination.schema import (
     EndExaminationResponse,
     ExaminationSubjectPerformance,
     ExaminationPerformanceResponse,
+    TopicGapItem,
+    ExaminationSubjectAnalytics,
+    ExaminationAnalyticsResponse,
 )
+
+SUBJECT_DISPLAY_NAMES: dict[str, str] = {
+    "english": "English",
+    "mathematics": "Mathematics",
+    "physics": "Physics",
+    "chemistry": "Chemistry",
+    "biology": "Biology",
+    "economics": "Economics",
+    "government": "Government",
+    "commerce": "Commerce",
+    "accounting": "Accounting",
+    "crs": "CRS",
+    "irs": "IRS",
+    "geography": "Geography",
+    "civiceducation": "Civic Education",
+    "insurance": "Insurance",
+    "currentaffairs": "Current Affairs",
+    "history": "History",
+    "literature": "Literature",
+    "agricultural-science": "Agricultural Science",
+}
+
+CALCULATION_SUBJECTS: set[str] = {
+    "mathematics",
+    "physics",
+    "chemistry",
+    "accounting",
+    "economics",
+}
+
+_INSTRUCTION_PREFIXES: tuple[str, ...] = (
+    "in each of",
+    "from the words",
+    "choose the",
+    "use the",
+    "read the",
+    "answer the",
+    "in the following",
+    "after each of",
+    "select the",
+    "identify the",
+)
+
+
+def _format_subject_display_name(subject: str) -> str:
+    canonical = canonicalize_subject(subject)
+    if canonical in SUBJECT_DISPLAY_NAMES:
+        return SUBJECT_DISPLAY_NAMES[canonical]
+    cleaned = (subject or "").strip().replace("-", " ").replace("_", " ")
+    return " ".join(part.capitalize() for part in cleaned.split()) or "Unknown"
+
+
+def _to_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_duration_seconds(time_str: str | None) -> int | None:
+    if not time_str or not str(time_str).strip():
+        return None
+    raw = str(time_str).strip().lower()
+
+    # Formats like "HH:MM:SS" or "MM:SS"
+    if ":" in raw:
+        parts = raw.split(":")
+        try:
+            nums = [int(float(p.strip())) for p in parts]
+        except ValueError:
+            return None
+        if any(n < 0 for n in nums):
+            return None
+        if len(nums) == 2:
+            return nums[0] * 60 + nums[1]
+        if len(nums) == 3:
+            return nums[0] * 3600 + nums[1] * 60 + nums[2]
+        return None
+
+    # Formats with units like "2h 30m", "120 mins", "90s"
+    unit_matches = re.findall(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b", raw)
+    if unit_matches:
+        total = 0.0
+        for val_str, unit in unit_matches:
+            val = float(val_str)
+            if unit.startswith("h"):
+                total += val * 3600
+            elif unit.startswith("m"):
+                total += val * 60
+            else:
+                total += val
+        return max(0, int(round(total)))
+
+    # Bare numeric value treated as minutes (standard for exam durations e.g. "120")
+    try:
+        val = float(raw)
+        if val < 0:
+            return None
+        return int(round(val * 60))
+    except ValueError:
+        return None
+
+
+def _format_duration_mmss(seconds: int | float | None) -> str:
+    total_secs = max(0, int(round(seconds or 0)))
+    mins, secs = divmod(total_secs, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _extract_question_topic(q_obj: Question | None, display_subject: str) -> str:
+    if q_obj is not None:
+        if q_obj.topic and q_obj.topic.strip():
+            return q_obj.topic.strip()
+        if q_obj.section and q_obj.section.strip():
+            sec = q_obj.section.strip()
+            sec_lower = sec.lower()
+            if len(sec) <= 60 and not any(sec_lower.startswith(p) for p in _INSTRUCTION_PREFIXES):
+                return sec
+    return f"{display_subject} General"
+
+
+def _build_topic_gap_insight(
+    canonical_subject: str,
+    failed: int,
+    unanswered: int,
+    accuracy_pct: float,
+) -> str:
+    if unanswered > 0 and unanswered >= failed:
+        return "Most missed questions were left unanswered; focus on pacing for this topic."
+    if unanswered > 0 and failed > 0:
+        return "Mix of incorrect answers and skipped questions; review core concepts and time management."
+    if accuracy_pct == 0.0:
+        if canonical_subject in CALCULATION_SUBJECTS:
+            return "Formulas and core problem-solving steps need focused revision."
+        return "Foundational concepts in this topic need focused review before practicing again."
+    if accuracy_pct < 40.0:
+        if canonical_subject in CALCULATION_SUBJECTS:
+            return "Formulas or calculation steps frequently misapplied; practice worked examples."
+        return "Low accuracy indicates conceptual gaps; review explanations for the missed questions."
+    if accuracy_pct < 70.0:
+        return "Inconsistent accuracy; review the missed questions to close remaining gaps."
+    return "Minor errors detected; a quick revision should help you master this topic."
+
+
+def _build_exam_title(
+    exam_type: str,
+    mode: str,
+    subject_display_names: list[str],
+    filtered_subject_display: str | None = None,
+) -> str:
+    et_clean = (exam_type or "").strip().lower()
+    et_map = {
+        "utme": "UTME",
+        "jamb": "JAMB",
+        "post-utme": "Post-UTME",
+        "post_utme": "Post-UTME",
+        "postutme": "Post-UTME",
+        "waec": "WAEC",
+        "neco": "NECO",
+    }
+    et_label = et_map.get(et_clean, (exam_type or "Exam").strip().upper())
+    mode_label = (mode or "Exam").strip().capitalize()
+
+    if filtered_subject_display:
+        return f"{et_label} {mode_label} ({filtered_subject_display})"
+    if len(subject_display_names) == 1:
+        return f"{et_label} {mode_label} ({subject_display_names[0]})"
+    return f"{et_label} {mode_label}"
+
+
+def _generate_strategy_advice(
+    subjects: list[ExaminationSubjectAnalytics],
+    topic_gaps: list[TopicGapItem],
+    timed_answers: list[tuple[datetime, str, bool]],
+    total_questions: int,
+    total_answered: int,
+    total_correct: int,
+    total_unanswered: int,
+) -> str:
+    if total_answered == 0:
+        return (
+            "You have not answered any questions in this examination yet. "
+            "Attempt the questions to receive personalized pacing and topic strategy advice."
+        )
+
+    if total_questions > 0 and total_correct >= total_questions:
+        return (
+            "Outstanding performance! You answered every question correctly. "
+            "Continue taking timed mock exams to maintain your accuracy and speed."
+        )
+
+    # 1. Check for late-exam accuracy drop-off when answer timestamps span enough duration
+    if len(timed_answers) >= 6:
+        sorted_timed = sorted(timed_answers, key=lambda x: x[0])
+        span_seconds = (sorted_timed[-1][0] - sorted_timed[0][0]).total_seconds()
+        if span_seconds >= 120:
+            if span_seconds >= 2700:
+                cutoff = sorted_timed[-1][0] - timedelta(minutes=30)
+                window_label = "the final 30 minutes"
+            else:
+                cutoff = sorted_timed[0][0] + timedelta(seconds=span_seconds * 0.7)
+                window_label = "the final stretch of the exam"
+
+            early = [item for item in sorted_timed if item[0] < cutoff]
+            late = [item for item in sorted_timed if item[0] >= cutoff]
+            if len(early) >= 3 and len(late) >= 3:
+                early_acc = (sum(1 for _, _, ok in early if ok) / len(early)) * 100.0
+                late_acc = (sum(1 for _, _, ok in late if ok) / len(late)) * 100.0
+                late_mistake_subjects = [subj for _, subj, ok in late if not ok]
+                if late_acc <= early_acc - 10.0 and len(late_mistake_subjects) >= 2:
+                    late_weak_subj = Counter(late_mistake_subjects).most_common(1)[0][0]
+                    canon_late = canonicalize_subject(late_weak_subj)
+                    focus_area = (
+                        f"{late_weak_subj} calculations"
+                        if canon_late in CALCULATION_SUBJECTS
+                        else late_weak_subj
+                    )
+                    return (
+                        f"You are losing most points in {window_label}, specifically in {focus_area}. "
+                        "Focus on pacing early in the exam to leave buffer time."
+                    )
+
+    active_subjects = [s for s in subjects if s.total_questions > 0]
+    weakest = (
+        min(active_subjects, key=lambda s: (s.score_percentage, -s.missed, s.display_name))
+        if active_subjects
+        else None
+    )
+    strongest = (
+        max(active_subjects, key=lambda s: (s.score_percentage, s.correct, s.display_name))
+        if active_subjects
+        else None
+    )
+
+    # 2. Significant unanswered questions indicate pacing / time-management issue
+    if total_questions > 0 and total_unanswered >= max(3, int(total_questions * 0.15)):
+        most_unanswered = (
+            max(active_subjects, key=lambda s: (s.unanswered, -s.score_percentage))
+            if active_subjects
+            else None
+        )
+        if most_unanswered and most_unanswered.unanswered > 0:
+            return (
+                f"You left {total_unanswered} out of {total_questions} questions unanswered, "
+                f"with the largest gap in {most_unanswered.display_name} ({most_unanswered.unanswered} unanswered). "
+                "Focus on steady pacing early in the exam and move past tricky questions to return to them later."
+            )
+        return (
+            f"You left {total_unanswered} out of {total_questions} questions unanswered. "
+            "Improve your exam pacing so you have time to attempt every question."
+        )
+
+    # 3. Targeted advice from top topic gap and weakest subject
+    if topic_gaps and weakest is not None:
+        top_gap = topic_gaps[0]
+        is_generic_topic = top_gap.topic.lower().endswith(" general")
+        if not is_generic_topic:
+            first_sentence = (
+                f"You are losing the most points in {top_gap.display_subject}, "
+                f"especially on {top_gap.topic} (missed {top_gap.missed} of {top_gap.total_questions})."
+            )
+        else:
+            focus_area = (
+                f"{weakest.display_name} calculations"
+                if weakest.canonical_subject in CALCULATION_SUBJECTS
+                else weakest.display_name
+            )
+            first_sentence = (
+                f"You are losing the most points in {focus_area}, "
+                f"scoring {weakest.correct} out of {weakest.total_questions} ({round(weakest.score_percentage)}%)."
+            )
+
+        if (
+            strongest is not None
+            and strongest.display_name != weakest.display_name
+            and strongest.score_percentage >= 70.0
+        ):
+            second_sentence = (
+                f"Maintain your strong performance in {strongest.display_name} while dedicating extra "
+                f"practice sessions to {weakest.display_name} topic gaps."
+            )
+        else:
+            second_sentence = (
+                f"Prioritize targeted practice on your {top_gap.display_subject} topic gaps "
+                "and review missed solutions before your next timed mock."
+            )
+        return f"{first_sentence} {second_sentence}"
+
+    if weakest is not None:
+        return (
+            f"Your lowest score was in {weakest.display_name} "
+            f"({weakest.correct}/{weakest.total_questions}, {round(weakest.score_percentage)}%). "
+            "Review missed questions and take focused practice sessions to boost your accuracy."
+        )
+
+    return "Review your missed questions and practice consistently under timed conditions to improve your score."
 
 
 def get_all_subject_variants(subjects: list[str]) -> set[str]:
@@ -1109,6 +1417,454 @@ class ExaminationService:
                 overall_score_percentage=overall_score_pct,
                 score=examination.score,
                 subjects=subject_performances,
+            ),
+        )
+
+    async def get_examination_analytics(
+        self,
+        examination_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+        subject: str | None = None,
+    ) -> ReturnType[ExaminationAnalyticsResponse]:
+        """
+        Returns detailed per-subject analytics for a particular examination, including:
+        - Total score, max score, and overall accuracy summary
+        - Personalized AI strategy advice based on pacing, subjects, and missed topics
+        - Per-subject breakdown (correct/total, accuracy, time spent, JAMB score, topic gaps)
+        - Aggregated topic gaps sorted by severity
+        Optionally filters all metrics to a specific subject within the examination.
+        """
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+
+        stmt = (
+            select(Examination)
+            .options(selectinload(Examination.answers))
+            .where(Examination.id == examination_id, Examination.isDeleted == False)
+        )
+        result = await self.db.execute(stmt)
+        examination = result.scalars().first()
+        if not examination:
+            logger.error(f"Examination not found with id={examination_id}")
+            raise NotFoundException(f"Examination with id {examination_id} not found")
+
+        if user_id is not None and examination.user_id != user_id:
+            raise BadRequestException("Examination does not belong to the specified user")
+
+        active_answers = [a for a in (examination.answers or []) if not a.isDeleted]
+        exam_qids = list(examination.questions_ids or [])
+
+        raw_qids: list[int] = list(exam_qids)
+        for ans in active_answers:
+            if ans.question_id not in raw_qids:
+                raw_qids.append(ans.question_id)
+
+        legacy_correct_ids: list[int] = []
+        legacy_failed_ids: list[int] = []
+        if not active_answers:
+            for qid_str in _parse_str_list(examination.correct_questions):
+                try:
+                    qid = int(qid_str)
+                    legacy_correct_ids.append(qid)
+                    if qid not in raw_qids:
+                        raw_qids.append(qid)
+                except (ValueError, TypeError):
+                    continue
+            for qid_str in _parse_str_list(examination.failed_questions):
+                try:
+                    qid = int(qid_str)
+                    legacy_failed_ids.append(qid)
+                    if qid not in raw_qids:
+                        raw_qids.append(qid)
+                except (ValueError, TypeError):
+                    continue
+
+        q_by_id: dict[int, Question] = {}
+        if raw_qids:
+            unique_qids = list(dict.fromkeys(raw_qids))
+            q_stmt = select(Question).where(
+                or_(Question.id.in_(unique_qids), Question.external_id.in_(unique_qids)),
+                Question.isDeleted == False,
+            )
+            q_rows = list((await self.db.execute(q_stmt)).scalars().all())
+            for q in q_rows:
+                q_by_id[q.id] = q
+                if q.external_id is not None and q.external_id not in q_by_id:
+                    q_by_id[q.external_id] = q
+
+        def canonical_qid(qid: int) -> int:
+            q_obj = q_by_id.get(qid)
+            return q_obj.id if q_obj is not None else qid
+
+        # Build deduplicated list of all canonical question IDs in exam order
+        all_canonical_qids: list[int] = []
+        seen_cids: set[int] = set()
+        for qid in raw_qids:
+            cid = canonical_qid(qid)
+            if cid not in seen_cids:
+                seen_cids.add(cid)
+                all_canonical_qids.append(cid)
+
+        # Resolve latest active answer per canonical question ID
+        latest_answer_by_cid: dict[int, Answer] = {}
+        sorted_active_answers = sorted(
+            active_answers,
+            key=lambda a: _to_utc(a.updated_at or a.created_at) or datetime.min.replace(tzinfo=timezone.utc),
+        )
+        for ans in sorted_active_answers:
+            cid = canonical_qid(ans.question_id)
+            latest_answer_by_cid[cid] = ans
+
+        correct_cid_set: set[int] = set()
+        failed_cid_set: set[int] = set()
+        if latest_answer_by_cid:
+            for cid, ans in latest_answer_by_cid.items():
+                q_obj = q_by_id.get(cid) or q_by_id.get(ans.question_id)
+                expected = ans.correct_answer if ans.correct_answer is not None else (q_obj.answer if q_obj else None)
+                if (
+                    ans.picked_answer is not None
+                    and expected is not None
+                    and ans.picked_answer.strip().lower() == expected.strip().lower()
+                ):
+                    correct_cid_set.add(cid)
+                else:
+                    failed_cid_set.add(cid)
+        else:
+            for qid in legacy_correct_ids:
+                correct_cid_set.add(canonical_qid(qid))
+            for qid in legacy_failed_ids:
+                cid = canonical_qid(qid)
+                if cid not in correct_cid_set:
+                    failed_cid_set.add(cid)
+
+        # Build subject buckets preserving examination.subjects order
+        exam_subjects: list[str] = [s.strip() for s in (examination.subjects or []) if s and s.strip()]
+        subject_variant_map: list[tuple[str, set[str]]] = [
+            (subj, set(get_subject_variants(subj))) for subj in exam_subjects
+        ]
+        subject_qids: dict[str, list[int]] = {subj: [] for subj in exam_subjects}
+
+        def resolve_bucket(cid: int) -> str | None:
+            q_obj = q_by_id.get(cid)
+            raw_subj = (q_obj.subject or q_obj.category or "").strip() if q_obj else ""
+            if raw_subj:
+                raw_variants = set(get_subject_variants(raw_subj))
+                for bucket_name, bucket_variants in subject_variant_map:
+                    if raw_subj.lower() in bucket_variants or bool(raw_variants & bucket_variants):
+                        return bucket_name
+                if raw_subj not in subject_qids:
+                    subject_qids[raw_subj] = []
+                    subject_variant_map.append((raw_subj, raw_variants))
+                return raw_subj
+            return exam_subjects[0] if exam_subjects else None
+
+        cid_to_bucket: dict[int, str] = {}
+        for cid in all_canonical_qids:
+            bucket = resolve_bucket(cid)
+            if bucket is not None:
+                subject_qids[bucket].append(cid)
+                cid_to_bucket[cid] = bucket
+
+        # Compute overall exam duration in seconds
+        exam_duration_seconds = _parse_duration_seconds(examination.time) or 0
+        exam_start_utc = _to_utc(examination.created_at)
+        exam_end_utc = _to_utc(examination.completed_at)
+        answer_timestamps: list[tuple[datetime, int]] = []
+        for cid, ans in latest_answer_by_cid.items():
+            ts = _to_utc(ans.created_at or ans.updated_at)
+            if ts is not None:
+                answer_timestamps.append((ts, cid))
+        answer_timestamps.sort(key=lambda item: item[0])
+
+        if exam_duration_seconds <= 0:
+            if exam_start_utc and exam_end_utc and exam_end_utc > exam_start_utc:
+                exam_duration_seconds = int(round((exam_end_utc - exam_start_utc).total_seconds()))
+            elif answer_timestamps:
+                ref_start = exam_start_utc if (exam_start_utc and exam_start_utc <= answer_timestamps[0][0]) else answer_timestamps[0][0]
+                span = (answer_timestamps[-1][0] - ref_start).total_seconds()
+                if span > 0:
+                    exam_duration_seconds = int(round(span))
+
+        # Estimate per-subject time spent using answer timestamp deltas when meaningful,
+        # otherwise distribute exam_duration_seconds proportionally across subjects
+        subject_time_seconds: dict[str, int] = {subj: 0 for subj in subject_qids}
+        used_timestamp_deltas = False
+        if len(answer_timestamps) >= 2:
+            span_secs = (answer_timestamps[-1][0] - answer_timestamps[0][0]).total_seconds()
+            if span_secs >= 5.0:
+                raw_deltas: dict[str, float] = {subj: 0.0 for subj in subject_qids}
+                prev_ts = (
+                    exam_start_utc
+                    if (exam_start_utc and exam_start_utc <= answer_timestamps[0][0] and (answer_timestamps[0][0] - exam_start_utc).total_seconds() <= 600.0)
+                    else answer_timestamps[0][0]
+                )
+                for ts, cid in answer_timestamps:
+                    delta = max(0.0, min(600.0, (ts - prev_ts).total_seconds()))
+                    prev_ts = ts
+                    bkt = cid_to_bucket.get(cid)
+                    if bkt is not None:
+                        raw_deltas[bkt] = raw_deltas.get(bkt, 0.0) + delta
+
+                tracked_sum = sum(raw_deltas.values())
+                if tracked_sum > 0:
+                    used_timestamp_deltas = True
+                    if exam_duration_seconds > 0 and tracked_sum > exam_duration_seconds:
+                        scale = exam_duration_seconds / tracked_sum
+                        for bkt, secs in raw_deltas.items():
+                            subject_time_seconds[bkt] = int(round(secs * scale))
+                    else:
+                        for bkt, secs in raw_deltas.items():
+                            subject_time_seconds[bkt] = int(round(secs))
+                        if exam_duration_seconds <= 0:
+                            exam_duration_seconds = int(round(tracked_sum))
+
+        if not used_timestamp_deltas and exam_duration_seconds > 0 and subject_qids:
+            # Distribute proportionally by answered count, falling back to question count or equal split
+            weights: dict[str, int] = {}
+            for bkt, cids in subject_qids.items():
+                weights[bkt] = sum(1 for cid in cids if cid in correct_cid_set or cid in failed_cid_set)
+            total_weight = sum(weights.values())
+            if total_weight == 0:
+                weights = {bkt: len(cids) for bkt, cids in subject_qids.items()}
+                total_weight = sum(weights.values())
+            if total_weight == 0:
+                weights = {bkt: 1 for bkt in subject_qids}
+                total_weight = len(weights)
+
+            for bkt, w in weights.items():
+                subject_time_seconds[bkt] = int(round(exam_duration_seconds * (w / total_weight)))
+
+        # Validate optional subject filter
+        filtered_bucket_name: str | None = None
+        if subject and subject.strip():
+            filter_canon = canonicalize_subject(subject)
+            filter_variants = set(get_subject_variants(subject))
+            for bkt in subject_qids:
+                bkt_canon = canonicalize_subject(bkt)
+                bkt_variants = set(get_subject_variants(bkt))
+                if bkt_canon == filter_canon or bool(filter_variants & bkt_variants):
+                    filtered_bucket_name = bkt
+                    break
+            if filtered_bucket_name is None:
+                raise BadRequestException(f"Subject '{subject}' is not part of this examination")
+
+        target_buckets = [filtered_bucket_name] if filtered_bucket_name is not None else list(subject_qids.keys())
+
+        is_jamb = self._is_jamb_exam_type(examination.exam_type)
+        subject_analytics_list: list[ExaminationSubjectAnalytics] = []
+        all_topic_gaps: list[TopicGapItem] = []
+
+        total_questions = 0
+        total_answered = 0
+        total_correct = 0
+        total_failed = 0
+        computed_jamb_total = 0.0
+
+        for subj_name in target_buckets:
+            cids = subject_qids.get(subj_name, [])
+            display_name = _format_subject_display_name(subj_name)
+            canon_name = canonicalize_subject(subj_name)
+
+            subj_correct = 0
+            subj_failed = 0
+            subj_unanswered = 0
+
+            # Group questions in this subject by topic
+            topic_buckets: dict[str, dict] = {}
+            for cid in cids:
+                q_obj = q_by_id.get(cid)
+                topic_name = _extract_question_topic(q_obj, display_name)
+                if topic_name not in topic_buckets:
+                    topic_buckets[topic_name] = {
+                        "total": 0,
+                        "correct": 0,
+                        "failed": 0,
+                        "unanswered": 0,
+                        "missed_ids": [],
+                    }
+                tb = topic_buckets[topic_name]
+                tb["total"] += 1
+
+                if cid in correct_cid_set:
+                    subj_correct += 1
+                    tb["correct"] += 1
+                elif cid in failed_cid_set:
+                    subj_failed += 1
+                    tb["failed"] += 1
+                    tb["missed_ids"].append(cid)
+                else:
+                    subj_unanswered += 1
+                    tb["unanswered"] += 1
+                    tb["missed_ids"].append(cid)
+
+            subj_answered = subj_correct + subj_failed
+            subj_total = len(cids)
+            if subj_total < subj_answered:
+                subj_total = subj_answered
+                subj_unanswered = 0
+            subj_missed = subj_failed + subj_unanswered
+
+            subj_accuracy = round((subj_correct / subj_answered) * 100.0, 2) if subj_answered > 0 else 0.0
+            subj_score_pct = round((subj_correct / subj_total) * 100.0, 2) if subj_total > 0 else 0.0
+
+            jamb_subj_score: float | None = None
+            if is_jamb:
+                denom = 60 if self._is_english_subject(subj_name) else 40
+                jamb_subj_score = min(100.0, round((subj_correct / denom) * 100.0, 2))
+                computed_jamb_total += jamb_subj_score
+
+            # Build topic gaps for this subject
+            subj_topic_gaps: list[TopicGapItem] = []
+            for topic_name, tb in topic_buckets.items():
+                t_total = tb["total"]
+                t_correct = tb["correct"]
+                t_failed = tb["failed"]
+                t_unanswered = tb["unanswered"]
+                t_missed = t_failed + t_unanswered
+                if t_missed <= 0:
+                    continue
+                t_acc = round((t_correct / t_total) * 100.0, 2) if t_total > 0 else 0.0
+                q_word = "question" if t_total == 1 else "questions"
+                gap_item = TopicGapItem(
+                    subject=subj_name,
+                    display_subject=display_name,
+                    canonical_subject=canon_name,
+                    topic=topic_name,
+                    total_questions=t_total,
+                    correct=t_correct,
+                    failed=t_failed,
+                    unanswered=t_unanswered,
+                    missed=t_missed,
+                    accuracy_percentage=t_acc,
+                    summary=f"Missed {t_missed} out of {t_total} {q_word}.",
+                    insight=_build_topic_gap_insight(canon_name, t_failed, t_unanswered, t_acc),
+                    missed_question_ids=tb["missed_ids"],
+                )
+                subj_topic_gaps.append(gap_item)
+
+            subj_topic_gaps.sort(key=lambda g: (-g.missed, g.accuracy_percentage, -g.total_questions, g.topic))
+            all_topic_gaps.extend(subj_topic_gaps)
+
+            subj_secs = subject_time_seconds.get(subj_name, 0)
+            total_questions += subj_total
+            total_answered += subj_answered
+            total_correct += subj_correct
+            total_failed += subj_failed
+
+            subject_analytics_list.append(
+                ExaminationSubjectAnalytics(
+                    subject=subj_name,
+                    display_name=display_name,
+                    canonical_subject=canon_name,
+                    total_questions=subj_total,
+                    answered=subj_answered,
+                    correct=subj_correct,
+                    failed=subj_failed,
+                    unanswered=subj_unanswered,
+                    missed=subj_missed,
+                    accuracy_percentage=subj_accuracy,
+                    score_percentage=subj_score_pct,
+                    jamb_score=jamb_subj_score,
+                    time_spent=_format_duration_mmss(subj_secs),
+                    time_spent_seconds=subj_secs,
+                    topic_gaps=subj_topic_gaps,
+                )
+            )
+
+        all_topic_gaps.sort(
+            key=lambda g: (-g.missed, g.accuracy_percentage, -g.total_questions, g.display_subject, g.topic)
+        )
+
+        total_unanswered = max(0, total_questions - total_answered)
+        overall_accuracy = round((total_correct / total_answered) * 100.0, 2) if total_answered > 0 else 0.0
+        overall_score_pct = round((total_correct / total_questions) * 100.0, 2) if total_questions > 0 else 0.0
+
+        # Compute display score and max_score
+        if filtered_bucket_name is not None:
+            scoped_subject = subject_analytics_list[0]
+            if is_jamb and scoped_subject.jamb_score is not None:
+                score_val = scoped_subject.jamb_score
+                max_score_val = 100.0
+            else:
+                score_val = scoped_subject.score_percentage
+                max_score_val = 100.0
+            display_time_seconds = scoped_subject.time_spent_seconds
+        else:
+            if is_jamb:
+                max_score_val = 400.0
+                if examination.score is not None and (examination.is_completed or examination.score > 0):
+                    score_val = round(float(examination.score), 2)
+                else:
+                    score_val = round(computed_jamb_total, 2)
+            else:
+                max_score_val = 100.0
+                if examination.score is not None and (examination.is_completed or examination.score > 0):
+                    score_val = round(float(examination.score), 2)
+                else:
+                    score_val = overall_score_pct
+            display_time_seconds = exam_duration_seconds
+
+        # Build timed answers restricted to the target buckets for pacing advice
+        target_bucket_set = set(target_buckets)
+        timed_answers_for_advice: list[tuple[datetime, str, bool]] = []
+        for ts, cid in answer_timestamps:
+            bkt = cid_to_bucket.get(cid)
+            if bkt in target_bucket_set:
+                timed_answers_for_advice.append(
+                    (ts, _format_subject_display_name(bkt), cid in correct_cid_set)
+                )
+
+        ai_strategy_advice = _generate_strategy_advice(
+            subjects=subject_analytics_list,
+            topic_gaps=all_topic_gaps,
+            timed_answers=timed_answers_for_advice,
+            total_questions=total_questions,
+            total_answered=total_answered,
+            total_correct=total_correct,
+            total_unanswered=total_unanswered,
+        )
+
+        type_val = examination.type.value if hasattr(examination.type, "value") else str(examination.type)
+        filtered_display = (
+            _format_subject_display_name(filtered_bucket_name) if filtered_bucket_name is not None else None
+        )
+        title = _build_exam_title(
+            exam_type=examination.exam_type,
+            mode=type_val,
+            subject_display_names=[s.display_name for s in subject_analytics_list],
+            filtered_subject_display=filtered_display,
+        )
+        q_word = "question" if total_questions == 1 else "questions"
+        score_summary = f"You got {total_correct} out of {total_questions} {q_word} correct."
+
+        return ReturnType[ExaminationAnalyticsResponse](
+            success=True,
+            message="Examination analytics fetched successfully",
+            data=ExaminationAnalyticsResponse(
+                examination_id=examination.id,
+                user_id=examination.user_id,
+                title=title,
+                exam_type=examination.exam_type,
+                exam_year=examination.exam_year,
+                type=type_val,
+                is_completed=examination.is_completed,
+                completed_at=examination.completed_at,
+                created_at=examination.created_at,
+                score=score_val,
+                max_score=max_score_val,
+                total_questions=total_questions,
+                total_answered=total_answered,
+                total_correct=total_correct,
+                total_failed=total_failed,
+                total_unanswered=total_unanswered,
+                overall_accuracy_percentage=overall_accuracy,
+                overall_score_percentage=overall_score_pct,
+                score_summary=score_summary,
+                time_spent=_format_duration_mmss(display_time_seconds),
+                time_spent_seconds=display_time_seconds,
+                ai_strategy_advice=ai_strategy_advice,
+                subjects=subject_analytics_list,
+                topic_gaps=all_topic_gaps,
             ),
         )
 

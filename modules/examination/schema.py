@@ -189,3 +189,79 @@ class ExaminationPerformanceResponse(BaseModel):
     score: float | None = None
     subjects: list[ExaminationSubjectPerformance] = Field(default_factory=list)
 
+
+class TopicGapItem(BaseModel):
+    subject: str = Field(description="Subject this topic belongs to")
+    display_subject: str = Field(description="Formatted display name of the subject")
+    canonical_subject: str = Field(description="Canonical lowercase subject identifier")
+    topic: str = Field(description="Topic name where questions were missed")
+    total_questions: int = Field(description="Total questions for this topic in the examination")
+    correct: int = Field(description="Number of questions answered correctly")
+    failed: int = Field(description="Number of questions answered incorrectly")
+    unanswered: int = Field(description="Number of questions left unanswered")
+    missed: int = Field(description="Total questions missed (failed + unanswered)")
+    accuracy_percentage: float = Field(description="Percentage of questions in this topic answered correctly (0-100)")
+    summary: str = Field(description="Human-readable summary, e.g. 'Missed 4 out of 5 questions.'")
+    insight: str = Field(description="Actionable diagnostic note for this topic gap")
+    missed_question_ids: list[int] = Field(
+        default_factory=list,
+        description="IDs of missed questions in this topic for targeted practice",
+    )
+
+
+class ExaminationSubjectAnalytics(BaseModel):
+    subject: str = Field(description="Subject name as recorded on the examination")
+    display_name: str = Field(description="Human-readable subject display name")
+    canonical_subject: str = Field(description="Canonical lowercase subject identifier")
+    total_questions: int = Field(description="Total questions in this subject")
+    answered: int = Field(description="Number of questions answered in this subject")
+    correct: int = Field(description="Number of questions answered correctly")
+    failed: int = Field(description="Number of questions answered incorrectly")
+    unanswered: int = Field(description="Number of questions left unanswered")
+    missed: int = Field(description="Total questions missed (failed + unanswered)")
+    accuracy_percentage: float = Field(description="Accuracy percentage among answered questions (0-100)")
+    score_percentage: float = Field(description="Percentage of total subject questions answered correctly (0-100)")
+    jamb_score: float | None = Field(
+        default=None,
+        description="JAMB scaled subject score (out of 100) for JAMB/UTME examinations",
+    )
+    time_spent: str = Field(description="Time spent on this subject formatted as MM:SS")
+    time_spent_seconds: int = Field(description="Time spent on this subject in seconds")
+    topic_gaps: list[TopicGapItem] = Field(
+        default_factory=list,
+        description="Topic gaps identified within this subject, ordered by severity",
+    )
+
+
+class ExaminationAnalyticsResponse(BaseModel):
+    examination_id: uuid.UUID
+    user_id: uuid.UUID
+    title: str = Field(description="Display title for the examination result")
+    exam_type: str
+    exam_year: str
+    type: str
+    is_completed: bool
+    completed_at: datetime | None = None
+    created_at: datetime | None = None
+    score: float = Field(description="Total examination score")
+    max_score: float = Field(description="Maximum possible score (e.g. 400 for JAMB/UTME, 100 otherwise)")
+    total_questions: int
+    total_answered: int
+    total_correct: int
+    total_failed: int
+    total_unanswered: int
+    overall_accuracy_percentage: float
+    overall_score_percentage: float
+    score_summary: str = Field(description="Summary text, e.g. 'You got 43 out of 180 questions correct.'")
+    time_spent: str = Field(description="Total exam time formatted as MM:SS")
+    time_spent_seconds: int = Field(description="Total exam time in seconds")
+    ai_strategy_advice: str = Field(description="Personalized strategy advice based on pacing, subjects, and topic gaps")
+    subjects: list[ExaminationSubjectAnalytics] = Field(
+        default_factory=list,
+        description="Per-subject analytics breakdown",
+    )
+    topic_gaps: list[TopicGapItem] = Field(
+        default_factory=list,
+        description="Topic gaps across the examination (or filtered subject), ordered by severity",
+    )
+

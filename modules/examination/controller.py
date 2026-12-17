@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, Query, Path
 from common.classes.return_type import ReturnType
+from common.exceptions.api_exception import APIException
 from common.exceptions.bad_request_exception import BadRequestException
 from common.logger import logger
 from modules.examination.service import get_examination_service, ExaminationService
@@ -15,6 +16,7 @@ from modules.examination.schema import (
     JambScoreResponse,
     EndExaminationResponse,
     ExaminationPerformanceResponse,
+    ExaminationAnalyticsResponse,
 )
 
 router = APIRouter(
@@ -109,6 +111,29 @@ async def get_examination_performance(
         return await service.get_examination_performance(id, user_id=user_id)
     except Exception as e:
         logger.error("Failed to get examination performance: " + str(e))
+        raise BadRequestException(str(e))
+
+
+@router.get("/{id}/analytics", response_model=ReturnType[ExaminationAnalyticsResponse], status_code=200)
+async def get_examination_analytics(
+    id: uuid.UUID = Path(..., description="Examination ID"),
+    user_id: uuid.UUID | None = Query(None, description="Optional user ID to verify examination ownership"),
+    subject: str | None = Query(
+        None,
+        description="Optional subject filter (e.g. english, mathematics, physics) to scope analytics and topic gaps to a specific subject",
+    ),
+    service: ExaminationService = Depends(get_examination_service),
+) -> ReturnType[ExaminationAnalyticsResponse]:
+    """
+    Returns detailed per-subject analytics for a particular examination, including:
+    total score, accuracy, time spent, AI strategy advice, per-subject breakdown, and topic gaps.
+    """
+    try:
+        return await service.get_examination_analytics(id, user_id=user_id, subject=subject)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to get examination analytics: " + str(e))
         raise BadRequestException(str(e))
 
 
