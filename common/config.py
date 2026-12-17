@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 import os
 
@@ -18,6 +19,19 @@ class Settings(BaseSettings):
     aws_region: str = os.getenv("AWS_REGION", "eu-north-1")
     aws_bucket_name: str = os.getenv("AWS_BUCKET_NAME", "ryzly-apps")
     paystack_secret_key: str = os.getenv("PAYSTACK_SECRET_KEY", "")
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        if not isinstance(value, str):
+            return value
+        if value.startswith("postgres://"):
+            return "postgresql+psycopg://" + value[len("postgres://"):]
+        if value.startswith("postgresql://"):
+            return "postgresql+psycopg://" + value[len("postgresql://"):]
+        if value.startswith("postgresql+psycopg2://"):
+            return "postgresql+psycopg://" + value[len("postgresql+psycopg2://"):]
+        return value
 
 
 settings = Settings()
