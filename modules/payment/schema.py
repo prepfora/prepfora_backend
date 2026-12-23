@@ -23,6 +23,9 @@ class PaymentUserSummary(BaseModel):
     first_name: str | None = None
     last_name: str | None = None
     email: str
+    has_active_subscription: bool = False
+    subscription_date: datetime | None = None
+    subscription_expiry_date: datetime | None = None
     plan_expiry_date: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -47,6 +50,9 @@ class PaymentResponse(BaseModel):
 
 
 class VerifyPaymentResponse(PaymentResponse):
+    has_active_subscription: bool = False
+    subscription_date: datetime | None = None
+    subscription_expiry_date: datetime | None = None
     plan_expiry_date: datetime | None = None
 
 

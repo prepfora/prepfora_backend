@@ -16,7 +16,7 @@ from common.services.auth import create_access_token, decode_token
 from common.services.emaill_service import send_email, ResendPayload
 from fastapi import Depends
 
-from models.user_model import User
+from models.user_model import User, sync_user_subscription_status
 from models.otp_model import Otp
 from models.affiliate_model import Affiliate
 from modules.badges.service import BadgeService
@@ -211,6 +211,9 @@ class UserService:
             if user is None:
                 raise NotFoundException("User account not found")
 
+            if sync_user_subscription_status(user):
+                await self.db.commit()
+
             # Generate tokens
             tokens_dict = create_access_token({"sub": str(user.id), "email": user.email})
             token_data = TokenData(
@@ -305,6 +308,9 @@ class UserService:
             except Exception as badge_err:
                 logger.error("Failed to evaluate profile badge during google_auth: " + str(badge_err))
 
+            if sync_user_subscription_status(user):
+                await self.db.commit()
+
             # Generate tokens
             tokens_dict = create_access_token({"sub": str(user.id), "email": user.email})
             token_data = TokenData(
@@ -367,6 +373,9 @@ class UserService:
             if user is None:
                 raise NotFoundException("User not found")
 
+            if sync_user_subscription_status(user):
+                await self.db.commit()
+
             return ReturnType[UserResponse](
                 success=True,
                 message="User details fetched successfully",
@@ -408,6 +417,7 @@ class UserService:
             if payload.referral_code is not None:
                 user.referral_code = await self._validate_affiliate_code(payload.referral_code)
 
+            sync_user_subscription_status(user)
             await self.db.commit()
             await self.db.refresh(user)
 

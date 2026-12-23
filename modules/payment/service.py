@@ -19,7 +19,11 @@ from common.exceptions.not_found_expection import NotFoundException
 from common.logger import logger
 from models.payment_model import Payment, PaymentStatus
 from models.payment_plan_model import PaymentPlan, PlanDuration
-from models.user_model import User
+from models.user_model import (
+    User,
+    is_subscription_active,
+    resolve_user_subscription_expiry,
+)
 from modules.notifications.service import NotificationService
 from modules.payment.schema import (
     AdminPaymentResponse,
@@ -97,19 +101,36 @@ def _serialize_payment(
 
 def _serialize_verify_payment(payment: Payment) -> VerifyPaymentResponse:
     base = _serialize_payment(payment)
+    user = payment.user
+    expiry = resolve_user_subscription_expiry(user) if user else None
+    active = is_subscription_active(user.has_active_subscription, expiry) if user else False
     return VerifyPaymentResponse(
         **base.model_dump(),
-        plan_expiry_date=payment.user.plan_expiry_date if payment.user else None,
+        has_active_subscription=active,
+        subscription_date=user.subscription_date if user else None,
+        subscription_expiry_date=expiry,
+        plan_expiry_date=expiry,
     )
 
 
 def _serialize_admin_payment(payment: Payment) -> AdminPaymentResponse:
     base = _serialize_payment(payment)
-    user_summary = (
-        PaymentUserSummary.model_validate(payment.user)
-        if payment.user is not None
-        else None
-    )
+    user_summary = None
+    if payment.user is not None:
+        expiry = resolve_user_subscription_expiry(payment.user)
+        user_summary = PaymentUserSummary(
+            id=payment.user.id,
+            first_name=payment.user.first_name,
+            last_name=payment.user.last_name,
+            email=payment.user.email,
+            has_active_subscription=is_subscription_active(
+                payment.user.has_active_subscription,
+                expiry,
+            ),
+            subscription_date=payment.user.subscription_date,
+            subscription_expiry_date=expiry,
+            plan_expiry_date=expiry,
+        )
     return AdminPaymentResponse(
         **base.model_dump(),
         user=user_summary,
@@ -305,11 +326,16 @@ class PaymentService:
                 payment.status = PaymentStatus.verified
                 payment.updated_at = now
                 if payment.user and payment.payment_plan:
-                    payment.user.plan_expiry_date = _calculate_plan_expiry(
+                    existing_expiry = resolve_user_subscription_expiry(payment.user)
+                    expiry_date = _calculate_plan_expiry(
                         payment.payment_plan.duration,
                         now=now,
-                        current_expiry=payment.user.plan_expiry_date,
+                        current_expiry=existing_expiry,
                     )
+                    payment.user.has_active_subscription = True
+                    payment.user.subscription_date = now
+                    payment.user.subscription_expiry_date = expiry_date
+                    payment.user.plan_expiry_date = expiry_date
                     payment.user.updated_at = now
 
                 await self.db.commit()

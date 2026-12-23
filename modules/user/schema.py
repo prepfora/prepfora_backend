@@ -31,6 +31,10 @@ class UserListItemResponse(BaseModel):
     best_score: int | None = 0
     profile_picture: str | None = None
     referral_code: str | None = None
+    has_active_subscription: bool = False
+    subscription_date: datetime | None = None
+    subscription_expiry_date: datetime | None = None
+    plan_expiry_date: datetime | None = None
     total_exams: int = 0
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -54,6 +58,10 @@ class UserDetailResponse(BaseModel):
     best_score: int | None = 0
     profile_picture: str | None = None
     referral_code: str | None = None
+    has_active_subscription: bool = False
+    subscription_date: datetime | None = None
+    subscription_expiry_date: datetime | None = None
+    plan_expiry_date: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

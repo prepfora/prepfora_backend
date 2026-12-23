@@ -14,7 +14,12 @@ from common.services.event_emitters import Send_Email_Payload, ee
 from models.badge_model import Badge
 from models.examination_model import Examination
 from models.user_badge_model import UserBadge
-from models.user_model import User
+from models.user_model import (
+    User,
+    is_subscription_active,
+    resolve_user_subscription_expiry,
+    sync_user_subscription_status,
+)
 from modules.user.schema import (
     UserBadgeResponse,
     UserBestScoreResponse,
@@ -76,6 +81,10 @@ class UserManagementService:
             )
             users = (await self.db.execute(users_stmt)).scalars().all()
 
+            expired_updated = [u for u in users if sync_user_subscription_status(u)]
+            if expired_updated:
+                await self.db.commit()
+
             # Batch load total_exams count for users on this page
             exam_counts: dict[UUID, int] = {}
             if users:
@@ -91,28 +100,37 @@ class UserManagementService:
                 exam_results = (await self.db.execute(exam_stmt)).all()
                 exam_counts = {uid: count for uid, count in exam_results}
 
-            user_items = [
-                UserListItemResponse(
-                    id=u.id,
-                    first_name=u.first_name,
-                    last_name=u.last_name,
-                    email=u.email,
-                    phone=u.phone,
-                    state=u.state,
-                    university=u.university,
-                    examinations=u.examinations,
-                    current_expectation=u.current_expectation,
-                    current_examination_date=u.current_examination_date,
-                    prep_points=u.prep_points or 0,
-                    best_score=u.best_score or 0,
-                    profile_picture=u.profile_picture,
-                    referral_code=u.referral_code,
-                    total_exams=exam_counts.get(u.id, 0),
-                    created_at=u.created_at,
-                    updated_at=u.updated_at,
+            user_items = []
+            for u in users:
+                expiry = resolve_user_subscription_expiry(u)
+                user_items.append(
+                    UserListItemResponse(
+                        id=u.id,
+                        first_name=u.first_name,
+                        last_name=u.last_name,
+                        email=u.email,
+                        phone=u.phone,
+                        state=u.state,
+                        university=u.university,
+                        examinations=u.examinations,
+                        current_expectation=u.current_expectation,
+                        current_examination_date=u.current_examination_date,
+                        prep_points=u.prep_points or 0,
+                        best_score=u.best_score or 0,
+                        profile_picture=u.profile_picture,
+                        referral_code=u.referral_code,
+                        has_active_subscription=is_subscription_active(
+                            u.has_active_subscription,
+                            expiry,
+                        ),
+                        subscription_date=u.subscription_date,
+                        subscription_expiry_date=expiry,
+                        plan_expiry_date=expiry,
+                        total_exams=exam_counts.get(u.id, 0),
+                        created_at=u.created_at,
+                        updated_at=u.updated_at,
+                    )
                 )
-                for u in users
-            ]
 
             return ReturnType[list[UserListItemResponse]](
                 success=True,
@@ -147,6 +165,9 @@ class UserManagementService:
             if user is None:
                 raise NotFoundException(f"User with ID '{user_id}' not found")
 
+            if sync_user_subscription_status(user):
+                await self.db.commit()
+
             # 2. Single query for total, mock, and practice exam counts
             exam_counts_stmt = (
                 select(
@@ -177,6 +198,7 @@ class UserManagementService:
             badges = (await self.db.execute(badges_stmt)).scalars().all()
             total_badges = len(badges)
 
+            expiry = resolve_user_subscription_expiry(user)
             response_data = UserDetailResponse(
                 id=user.id,
                 first_name=user.first_name,
@@ -192,6 +214,13 @@ class UserManagementService:
                 best_score=user.best_score or 0,
                 profile_picture=user.profile_picture,
                 referral_code=user.referral_code,
+                has_active_subscription=is_subscription_active(
+                    user.has_active_subscription,
+                    expiry,
+                ),
+                subscription_date=user.subscription_date,
+                subscription_expiry_date=expiry,
+                plan_expiry_date=expiry,
                 created_at=user.created_at,
                 updated_at=user.updated_at,
                 total_exams=total_exams,

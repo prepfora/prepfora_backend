@@ -1,7 +1,8 @@
-from pydantic import BaseModel, Field, AliasChoices
+from pydantic import BaseModel, Field, AliasChoices, model_validator
 from enum import Enum
 import uuid
 from datetime import datetime
+from models.user_model import is_subscription_active
 
 
 class Examination(str, Enum):
@@ -75,7 +76,21 @@ class UserResponse(BaseModel):
     best_score: int | None = 0
     profile_picture: str | None = None
     referral_code: str | None = None
+    has_active_subscription: bool = False
+    subscription_date: datetime | None = None
+    subscription_expiry_date: datetime | None = None
+    plan_expiry_date: datetime | None = None
 
+    @model_validator(mode="after")
+    def sync_subscription_fields(self) -> "UserResponse":
+        expiry = self.subscription_expiry_date or self.plan_expiry_date
+        self.subscription_expiry_date = expiry
+        self.plan_expiry_date = expiry
+        self.has_active_subscription = is_subscription_active(
+            self.has_active_subscription,
+            expiry,
+        )
+        return self
 
     class Config:
         from_attributes = True
