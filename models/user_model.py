@@ -41,6 +41,12 @@ class User(Base):
     profile_picture: Mapped[str | None] = mapped_column(String(255), nullable=True)
     referral_code: Mapped[str | None] = mapped_column(String(255), nullable=True)
     plan_expiry_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    has_paid: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     has_active_subscription: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

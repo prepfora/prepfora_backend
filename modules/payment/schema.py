@@ -23,6 +23,7 @@ class PaymentUserSummary(BaseModel):
     first_name: str | None = None
     last_name: str | None = None
     email: str
+    has_paid: bool = False
     has_active_subscription: bool = False
     subscription_date: datetime | None = None
     subscription_expiry_date: datetime | None = None
@@ -50,6 +51,7 @@ class PaymentResponse(BaseModel):
 
 
 class VerifyPaymentResponse(PaymentResponse):
+    has_paid: bool = False
     has_active_subscription: bool = False
     subscription_date: datetime | None = None
     subscription_expiry_date: datetime | None = None

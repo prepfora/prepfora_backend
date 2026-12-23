@@ -106,6 +106,7 @@ def _serialize_verify_payment(payment: Payment) -> VerifyPaymentResponse:
     active = is_subscription_active(user.has_active_subscription, expiry) if user else False
     return VerifyPaymentResponse(
         **base.model_dump(),
+        has_paid=bool(user.has_paid) if user else False,
         has_active_subscription=active,
         subscription_date=user.subscription_date if user else None,
         subscription_expiry_date=expiry,
@@ -123,6 +124,7 @@ def _serialize_admin_payment(payment: Payment) -> AdminPaymentResponse:
             first_name=payment.user.first_name,
             last_name=payment.user.last_name,
             email=payment.user.email,
+            has_paid=bool(payment.user.has_paid),
             has_active_subscription=is_subscription_active(
                 payment.user.has_active_subscription,
                 expiry,
@@ -269,6 +271,43 @@ class PaymentService:
                 raise ForbiddenException("You are not authorized to verify this payment")
 
             if payment.status == PaymentStatus.verified:
+                if payment.user:
+                    now = datetime.now(timezone.utc)
+                    updated_user = False
+                    if not payment.user.has_paid:
+                        payment.user.has_paid = True
+                        updated_user = True
+                    existing_expiry = resolve_user_subscription_expiry(payment.user)
+                    sub_date = (
+                        payment.user.subscription_date
+                        or payment.updated_at
+                        or payment.created_at
+                        or now
+                    )
+                    if payment.user.subscription_date is None:
+                        payment.user.subscription_date = sub_date
+                        updated_user = True
+                    if existing_expiry is None and payment.payment_plan:
+                        existing_expiry = _calculate_plan_expiry(
+                            payment.payment_plan.duration,
+                            now=sub_date,
+                            current_expiry=None,
+                        )
+                    if existing_expiry is not None:
+                        if payment.user.subscription_expiry_date is None:
+                            payment.user.subscription_expiry_date = existing_expiry
+                            updated_user = True
+                        if payment.user.plan_expiry_date is None:
+                            payment.user.plan_expiry_date = existing_expiry
+                            updated_user = True
+                        should_be_active = is_subscription_active(True, existing_expiry, now=now)
+                        if payment.user.has_active_subscription != should_be_active:
+                            payment.user.has_active_subscription = should_be_active
+                            updated_user = True
+                    if updated_user:
+                        payment.user.updated_at = now
+                        await self.db.commit()
+
                 return ReturnType[VerifyPaymentResponse](
                     success=True,
                     message="Payment already verified",
@@ -325,17 +364,19 @@ class PaymentService:
 
                 payment.status = PaymentStatus.verified
                 payment.updated_at = now
-                if payment.user and payment.payment_plan:
-                    existing_expiry = resolve_user_subscription_expiry(payment.user)
-                    expiry_date = _calculate_plan_expiry(
-                        payment.payment_plan.duration,
-                        now=now,
-                        current_expiry=existing_expiry,
-                    )
-                    payment.user.has_active_subscription = True
-                    payment.user.subscription_date = now
-                    payment.user.subscription_expiry_date = expiry_date
-                    payment.user.plan_expiry_date = expiry_date
+                if payment.user:
+                    payment.user.has_paid = True
+                    if payment.payment_plan:
+                        existing_expiry = resolve_user_subscription_expiry(payment.user)
+                        expiry_date = _calculate_plan_expiry(
+                            payment.payment_plan.duration,
+                            now=now,
+                            current_expiry=existing_expiry,
+                        )
+                        payment.user.has_active_subscription = True
+                        payment.user.subscription_date = now
+                        payment.user.subscription_expiry_date = expiry_date
+                        payment.user.plan_expiry_date = expiry_date
                     payment.user.updated_at = now
 
                 await self.db.commit()

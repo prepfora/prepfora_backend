@@ -119,6 +119,7 @@ class UserManagementService:
                         best_score=u.best_score or 0,
                         profile_picture=u.profile_picture,
                         referral_code=u.referral_code,
+                        has_paid=bool(u.has_paid),
                         has_active_subscription=is_subscription_active(
                             u.has_active_subscription,
                             expiry,
@@ -214,6 +215,7 @@ class UserManagementService:
                 best_score=user.best_score or 0,
                 profile_picture=user.profile_picture,
                 referral_code=user.referral_code,
+                has_paid=bool(user.has_paid),
                 has_active_subscription=is_subscription_active(
                     user.has_active_subscription,
                     expiry,
