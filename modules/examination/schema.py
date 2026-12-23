@@ -3,7 +3,7 @@ from datetime import datetime
 import uuid
 import json
 from models.examination_model import ExaminationType, Type
-from modules.questions.schema import QuestionItem
+from modules.questions.schema import CreateCustomQuestion, QuestionItem
 from modules.badges.schema import BadgeResponse
 
 
@@ -25,6 +25,23 @@ class CreateExamination(BaseModel):
     failed_questions: list[str] | None = None
     exam_year: str
     exam_type: ExaminationType | str
+    topic: str | None = None
+
+
+class AddExamQuestionsRequest(BaseModel):
+    question_ids: list[int] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("question_ids", "questions_ids", "ids"),
+        description="Existing question IDs to attach to the examination",
+    )
+    questions: list[CreateCustomQuestion] | None = Field(
+        default=None,
+        description="New custom questions to create and attach to the examination",
+    )
+    replace: bool = Field(
+        default=False,
+        description="If true, replaces existing exam questions instead of appending",
+    )
 
 
 class UpdateExamination(BaseModel):
@@ -87,6 +104,23 @@ class ExaminationReturn(BaseModel):
     failed_questions: list[str] | None = None
     exam_year: str
     exam_type: ExaminationType | str
+    topic: str | None = None
+
+
+class AddExamQuestionsRequest(BaseModel):
+    question_ids: list[int] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("question_ids", "questions_ids", "ids"),
+        description="Existing question IDs to attach to the examination",
+    )
+    questions: list[CreateCustomQuestion] | None = Field(
+        default=None,
+        description="New custom questions to create and attach to the examination",
+    )
+    replace: bool = Field(
+        default=False,
+        description="If true, replaces existing exam questions instead of appending",
+    )
     is_completed: bool = False
     completed_at: datetime | None = None
     answers: list[AnswerReturn] = Field(default_factory=list)

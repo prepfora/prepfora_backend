@@ -15,6 +15,7 @@ from modules.questions.schema import (
     UpdateCustomQuestion,
     CustomQuestionReturn,
     CsvQuestionUploadResponse,
+    SubjectTopicsResponse,
 )
 
 router = APIRouter(
@@ -49,15 +50,62 @@ async def upload_questions_csv(
         raise BadRequestException(str(e))
 
 
+@router.get("/topics", response_model=ReturnType[SubjectTopicsResponse], status_code=200)
+async def get_subject_topics(
+    subject: str = Query(..., description="Subject name (e.g. english, mathematics, physics)"),
+    type: ExamType | str | None = Query(None, description="Optional exam type filter (utme, waec, neco, post-utme)"),
+    search: str | None = Query(None, description="Optional topic search filter"),
+    service: QuestionsService = Depends(get_questions_service),
+) -> ReturnType[SubjectTopicsResponse]:
+    """Retrieve available topics under a selected subject for topic-based practice."""
+    try:
+        return await service.get_topics_by_subject(subject=subject, type=type, search=search)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to get topics for subject: " + str(e))
+        raise BadRequestException(str(e))
+
+
+@router.get("/practice", response_model=ReturnType[QuestionMultipleResponse], status_code=200)
+async def get_practice_questions(
+    subject: str = Query(..., description="Subject name (e.g. english, mathematics, physics)"),
+    topic: str | None = Query(None, description="Topic under the selected subject"),
+    limit: int = Query(10, ge=1, le=100, description="Number of questions to return (max 100)"),
+    page: int = Query(1, ge=1, description="Page number"),
+    type: ExamType | str | None = Query(None, description="Exam type (e.g. utme, waec, neco, post-utme)"),
+    year: str | None = Query(None, description="Exam year (e.g. 2020)"),
+    random: bool | None = Query(None, description="Whether to randomize question order"),
+    service: QuestionsService = Depends(get_questions_service),
+) -> ReturnType[QuestionMultipleResponse]:
+    """Retrieve practice questions filtered by subject and optional topic."""
+    try:
+        return await service.get_multiple_questions(
+            subject=subject,
+            topic=topic,
+            limit=limit,
+            page=page,
+            type=type,
+            year=year,
+            random=random,
+        )
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to get practice questions: " + str(e))
+        raise BadRequestException(str(e))
+
+
 @router.get("/random", response_model=ReturnType[QuestionSingleResponse], status_code=200)
 async def get_random_question(
     subject: str = Query("english", description="Subject name (e.g. english, mathematics, physics)"),
+    topic: str | None = Query(None, description="Topic under the selected subject"),
     type: ExamType | str | None = Query(None, description="Exam type (e.g. utme, waec, neco, post-utme)"),
     year: str | None = Query(None, description="Exam year (e.g. 2020)"),
     service: QuestionsService = Depends(get_questions_service),
 ) -> ReturnType[QuestionSingleResponse]:
     try:
-        return await service.get_random_question(subject=subject, type=type, year=year)
+        return await service.get_random_question(subject=subject, type=type, year=year, topic=topic)
     except Exception as e:
         logger.error("Failed to get random question: " + str(e))
         raise BadRequestException(str(e))
@@ -84,11 +132,12 @@ async def get_custom_questions(
     subject: str | None = Query(None, description="Filter by subject"),
     category: str | None = Query(None, description="Filter by category"),
     examtype: ExamType | str | None = Query(None, description="Filter by exam type (waec, utme, neco, post-utme)"),
+    topic: str | None = Query(None, description="Filter by topic"),
     service: QuestionsService = Depends(get_questions_service),
 ) -> ReturnType[list[CustomQuestionReturn]]:
     try:
         return await service.get_custom_questions(
-            page=page, limit=limit, subject=subject, category=category, examtype=examtype
+            page=page, limit=limit, subject=subject, category=category, examtype=examtype, topic=topic
         )
     except Exception as e:
         logger.error("Failed to get custom questions: " + str(e))
@@ -162,6 +211,7 @@ async def get_questions_by_ids_get(
 @router.get("", response_model=ReturnType[QuestionMultipleResponse], status_code=200)
 async def get_questions(
     subject: str = Query("english", description="Subject name (e.g. english, mathematics, physics)"),
+    topic: str | None = Query(None, description="Topic under the selected subject"),
     limit: int = Query(10, ge=1, le=100, description="Number of questions to return (max 100)"),
     page: int = Query(1, ge=1, description="Page number"),
     type: ExamType | str | None = Query(None, description="Exam type (e.g. utme, waec, neco, post-utme)"),
@@ -171,7 +221,7 @@ async def get_questions(
 ) -> ReturnType[QuestionMultipleResponse]:
     try:
         return await service.get_multiple_questions(
-            subject=subject, limit=limit, page=page, type=type, year=year, random=random
+            subject=subject, limit=limit, page=page, type=type, year=year, random=random, topic=topic
         )
     except Exception as e:
         logger.error("Failed to get questions: " + str(e))

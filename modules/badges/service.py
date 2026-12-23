@@ -18,7 +18,9 @@ from modules.badges.schema import (
     CreateBadge,
     UpdateBadge,
     UserBadgeDetailResponse,
+    UserDashboardBadgesResponse,
 )
+from modules.notifications.service import NotificationService
 
 
 class BadgeCode:
@@ -189,6 +191,16 @@ class BadgeService:
             if existing.isDeleted:
                 existing.isDeleted = False
                 existing.deleted_at = None
+                try:
+                    await NotificationService(self.db).trigger_notification(
+                        title=f"Badge Unlocked: {badge.title}",
+                        body=f"Congratulations! You earned the '{badge.title}' badge — {badge.description}",
+                        user_id=user_id,
+                        is_for_admin=False,
+                        commit=False,
+                    )
+                except Exception as notif_err:
+                    logger.error(f"Failed to queue badge notification for '{badge.code}': {notif_err}")
                 if commit:
                     await self.db.commit()
                 logger.info(f"Re-awarded badge '{badge.code}' to user {user_id}")
@@ -197,6 +209,16 @@ class BadgeService:
 
         user_badge = UserBadge(user_id=user_id, badge_id=badge.id)
         self.db.add(user_badge)
+        try:
+            await NotificationService(self.db).trigger_notification(
+                title=f"Badge Unlocked: {badge.title}",
+                body=f"Congratulations! You earned the '{badge.title}' badge — {badge.description}",
+                user_id=user_id,
+                is_for_admin=False,
+                commit=False,
+            )
+        except Exception as notif_err:
+            logger.error(f"Failed to queue badge notification for '{badge.code}': {notif_err}")
         if commit:
             await self.db.commit()
         logger.info(f"Awarded badge '{badge.code}' ({badge.title}) to user {user_id}")
@@ -429,10 +451,23 @@ class BadgeService:
             data=BadgeResponse.model_validate(badge),
         )
 
-    async def get_user_badges(
+    async def _build_user_badge_lists(
         self, user_id: uuid.UUID
-    ) -> ReturnType[list[UserBadgeDetailResponse]]:
-        stmt = (
+    ) -> tuple[list[UserBadgeDetailResponse], list[UserBadgeDetailResponse]]:
+        """
+        Builds separate unlocked and locked badge lists for a user against all active platform badges.
+        """
+        active_badges_stmt = (
+            select(Badge)
+            .where(Badge.isDeleted == False, Badge.is_active == True)
+            .order_by(Badge.created_at.asc())
+        )
+        active_badges = list((await self.db.execute(active_badges_stmt)).scalars().all())
+        if not active_badges:
+            await self.seed_default_badges()
+            active_badges = list((await self.db.execute(active_badges_stmt)).scalars().all())
+
+        earned_stmt = (
             select(UserBadge, Badge)
             .join(Badge, UserBadge.badge_id == Badge.id)
             .where(
@@ -442,19 +477,68 @@ class BadgeService:
             )
             .order_by(UserBadge.created_at.desc())
         )
-        rows = (await self.db.execute(stmt)).all()
-        items = [
+        earned_rows = (await self.db.execute(earned_stmt)).all()
+
+        earned_by_badge_id: dict[uuid.UUID, tuple[UserBadge, Badge]] = {
+            badge.id: (user_badge, badge) for user_badge, badge in earned_rows
+        }
+
+        unlocked_items: list[UserBadgeDetailResponse] = [
             UserBadgeDetailResponse(
                 badge=BadgeResponse.model_validate(badge),
                 earned_at=user_badge.created_at,
+                unlocked=True,
+                is_locked=False,
+                status="unlocked",
             )
-            for user_badge, badge in rows
+            for user_badge, badge in earned_rows
         ]
+
+        locked_items: list[UserBadgeDetailResponse] = [
+            UserBadgeDetailResponse(
+                badge=BadgeResponse.model_validate(badge),
+                earned_at=None,
+                unlocked=False,
+                is_locked=True,
+                status="locked",
+            )
+            for badge in active_badges
+            if badge.id not in earned_by_badge_id
+        ]
+
+        return unlocked_items, locked_items
+
+    async def get_user_badges(
+        self,
+        user_id: uuid.UUID,
+        include_locked: bool = True,
+    ) -> ReturnType[list[UserBadgeDetailResponse]]:
+        unlocked_items, locked_items = await self._build_user_badge_lists(user_id)
+        items = unlocked_items + locked_items if include_locked else unlocked_items
 
         return ReturnType[list[UserBadgeDetailResponse]](
             success=True,
             message="User badges retrieved successfully",
             data=items,
+        )
+
+    async def get_user_dashboard_badges(
+        self, user_id: uuid.UUID
+    ) -> ReturnType[UserDashboardBadgesResponse]:
+        unlocked_items, locked_items = await self._build_user_badge_lists(user_id)
+        combined = unlocked_items + locked_items
+
+        return ReturnType[UserDashboardBadgesResponse](
+            success=True,
+            message="Dashboard badges retrieved successfully",
+            data=UserDashboardBadgesResponse(
+                total_badges=len(combined),
+                unlocked_count=len(unlocked_items),
+                locked_count=len(locked_items),
+                unlocked_badges=unlocked_items,
+                locked_badges=locked_items,
+                badges=combined,
+            ),
         )
 
 

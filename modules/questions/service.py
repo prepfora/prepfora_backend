@@ -21,6 +21,8 @@ from modules.questions.schema import (
     CustomQuestionReturn,
     CsvQuestionRow,
     CsvQuestionUploadResponse,
+    TopicSummary,
+    SubjectTopicsResponse,
 )
 
 SUBJECT_ALIASES: dict[str, list[str]] = {
@@ -120,18 +122,96 @@ class QuestionsService:
             hasPassage=q.has_passage,
             has_passage=q.has_passage,
             category=q.category or q.subject or "",
+            topic=q.topic,
         )
+
+    async def get_topics_by_subject(
+        self,
+        subject: str,
+        type: str | None = None,
+        search: str | None = None,
+    ) -> ReturnType[SubjectTopicsResponse]:
+        """Returns distinct topics available under a subject along with their question counts."""
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+        if not subject or not subject.strip():
+            raise BadRequestException("Subject is required")
+
+        try:
+            canonical_subj = canonicalize_subject(subject)
+            subj_variants = get_subject_variants(subject)
+            topic_trimmed = func.trim(Question.topic)
+
+            filters = [
+                Question.isDeleted == False,
+                Question.topic.is_not(None),
+                topic_trimmed != "",
+                or_(
+                    func.lower(Question.subject).in_(subj_variants),
+                    func.lower(Question.category).in_(subj_variants),
+                ),
+            ]
+
+            if type:
+                type_variants = get_examtype_variants(type)
+                filters.append(func.lower(Question.examtype).in_(type_variants))
+
+            if search and search.strip():
+                pattern = f"%{search.strip().lower()}%"
+                filters.append(func.lower(topic_trimmed).like(pattern))
+
+            stmt = (
+                select(
+                    topic_trimmed.label("topic_name"),
+                    func.count(Question.id).label("question_count"),
+                )
+                .where(*filters)
+                .group_by(topic_trimmed)
+                .order_by(func.lower(topic_trimmed).asc())
+            )
+            rows = (await self.db.execute(stmt)).all()
+
+            # Merge case-variants cleanly while preserving first display label
+            merged: dict[str, TopicSummary] = {}
+            for topic_name, q_count in rows:
+                clean_name = str(topic_name).strip()
+                if not clean_name:
+                    continue
+                key = clean_name.lower()
+                if key in merged:
+                    merged[key].question_count += int(q_count)
+                else:
+                    merged[key] = TopicSummary(name=clean_name, question_count=int(q_count))
+
+            topics = sorted(merged.values(), key=lambda t: t.name.lower())
+            return ReturnType[SubjectTopicsResponse](
+                success=True,
+                message="Subject topics fetched successfully",
+                data=SubjectTopicsResponse(
+                    subject=canonical_subj,
+                    topics=topics,
+                    total_topics=len(topics),
+                ),
+            )
+        except BadRequestException:
+            raise
+        except Exception as e:
+            logger.error(f"Error in get_topics_by_subject: {str(e)}")
+            raise BadRequestException(f"Failed to fetch topics for subject '{subject}': {str(e)}")
 
     async def get_random_question(
         self,
         subject: str = "english",
         type: str | None = None,
         year: str | int | None = None,
+        topic: str | None = None,
     ) -> ReturnType[QuestionSingleResponse]:
         if not self.db:
             raise BadRequestException("Database session not initialized")
         try:
-            logger.info(f"Fetching random question from DB for subject={subject}, type={type}, year={year}")
+            logger.info(
+                f"Fetching random question from DB for subject={subject}, type={type}, year={year}, topic={topic}"
+            )
             filters = [Question.isDeleted == False]
 
             if subject and subject.strip().lower() not in ["all", "any"]:
@@ -142,6 +222,9 @@ class QuestionsService:
                         func.lower(Question.category).in_(subj_variants),
                     )
                 )
+
+            if topic and topic.strip():
+                filters.append(func.lower(func.trim(Question.topic)) == topic.strip().lower())
 
             if type:
                 type_variants = get_examtype_variants(type)
@@ -161,6 +244,8 @@ class QuestionsService:
 
             if not question:
                 msg = f"No questions found for subject '{subject}'"
+                if topic:
+                    msg += f", topic '{topic}'"
                 if type:
                     msg += f", type '{type}'"
                 if year:
@@ -193,11 +278,15 @@ class QuestionsService:
         type: str | None = None,
         year: str | int | None = None,
         random: bool | None = None,
+        topic: str | None = None,
     ) -> ReturnType[QuestionMultipleResponse]:
         if not self.db:
             raise BadRequestException("Database session not initialized")
         try:
-            logger.info(f"Fetching {limit} questions from DB for subject={subject}, page={page}, type={type}, year={year}, random={random}")
+            logger.info(
+                f"Fetching {limit} questions from DB for subject={subject}, topic={topic}, "
+                f"page={page}, type={type}, year={year}, random={random}"
+            )
             if page < 1:
                 raise BadRequestException("Page must be greater than 0")
             if limit < 1:
@@ -213,6 +302,10 @@ class QuestionsService:
                         func.lower(Question.category).in_(subj_variants),
                     )
                 )
+
+            clean_topic = topic.strip() if topic and topic.strip() else None
+            if clean_topic:
+                filters.append(func.lower(func.trim(Question.topic)) == clean_topic.lower())
 
             if type:
                 type_variants = get_examtype_variants(type)
@@ -242,6 +335,7 @@ class QuestionsService:
 
             multi_resp = QuestionMultipleResponse(
                 subject=subject,
+                topic=clean_topic,
                 status=200,
                 data=items,
             )
@@ -447,6 +541,7 @@ class QuestionsService:
         subject: str | None = None,
         category: str | None = None,
         examtype: str | None = None,
+        topic: str | None = None,
     ) -> ReturnType[list[CustomQuestionReturn]]:
         if not self.db:
             raise BadRequestException("Database session not initialized")
@@ -469,6 +564,8 @@ class QuestionsService:
         if examtype:
             type_variants = get_examtype_variants(examtype)
             filters.append(func.lower(Question.examtype).in_(type_variants))
+        if topic and topic.strip():
+            filters.append(func.lower(func.trim(Question.topic)) == topic.strip().lower())
 
         count_stmt = select(func.count()).select_from(Question).where(*filters)
         total_result = await self.db.execute(count_stmt)

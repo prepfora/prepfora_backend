@@ -1,6 +1,6 @@
 from datetime import datetime
 import uuid
-from pydantic import BaseModel, Field, AliasChoices
+from pydantic import BaseModel, Field, AliasChoices, field_validator
 from models.user_model import Examination
 
 
@@ -74,3 +74,16 @@ class UserBestScoreResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SendUserEmailPayload(BaseModel):
+    emails: list[str] = Field(default_factory=list)
+    message: str
+    subject: str
+
+    @field_validator("message", "subject")
+    @classmethod
+    def validate_non_empty(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("Field cannot be empty.")
+        return v.strip()

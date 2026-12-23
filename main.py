@@ -18,7 +18,7 @@ from modules.questions.controller import router as questions_controller, admin_q
 from modules.subjects.controller import router as subjects_controller
 from modules.user_auth.controller import router as auth_controller
 from modules.admin_auth.controller import router as admin_auth_controller, admin_router
-from modules.examination.controller import router as examination_controller
+from modules.examination.controller import router as examination_controller, admin_examination_router
 from modules.upload.controller import router as upload_controller
 from modules.notifications.controller import router as notification_controller
 from modules.analytics.controller import router as analytics_controller
@@ -26,6 +26,7 @@ from modules.affiliate.controller import router as affiliate_controller
 from modules.user.controller import router as user_controller, admin_users_router as admin_user_controller
 from modules.badges.controller import router as badges_controller
 from scripts.seed_badges import seed_badges_in_session
+from scripts.seed_payment_plans import seed_pro_payment_plans_in_session
 from modules.leaderboard.controller import router as leaderboard_controller
 from modules.payment_plan.controller import router as payment_plan_controller, admin_payment_plans_router
 from modules.payment.controller import router as payment_controller, admin_payments_router
@@ -51,6 +52,10 @@ async def lifespan(app: FastAPI):
             logger.info(
                 f"Startup badge seeder: all {len(results)} default badges already exist."
             )
+        seeded_plans = await seed_pro_payment_plans_in_session(session)
+        logger.info(
+            f"Startup payment plan seeder: {len(seeded_plans)} default Pro plan(s) ready."
+        )
     yield
     await engine.dispose()
 
@@ -119,6 +124,7 @@ app.include_router(auth_controller)
 app.include_router(admin_auth_controller)
 app.include_router(admin_router)
 app.include_router(examination_controller)
+app.include_router(admin_examination_router)
 app.include_router(upload_controller)
 app.include_router(notification_controller)
 app.include_router(analytics_controller)

@@ -2,7 +2,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import ForeignKey
+from sqlalchemy import Float, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Enum as SQLEnum
@@ -41,6 +41,7 @@ class Payment(Base):
         nullable=False,
         index=True,
     )
+    amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[PaymentStatus] = mapped_column(
         SQLEnum(PaymentStatus, name="payment_status"),
         default=PaymentStatus.pending,

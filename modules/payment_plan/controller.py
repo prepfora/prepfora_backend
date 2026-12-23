@@ -10,10 +10,12 @@ from models.payment_plan_model import PlanDuration
 from modules.payment_plan.schema import (
     CreatePaymentPlan,
     PaymentPlanResponse,
+    ProPricingResponse,
     UpdatePaymentPlan,
 )
 from modules.payment_plan.service import (
     PaymentPlanService,
+    enrich_payment_plan_response,
     get_payment_plan_service,
 )
 from modules.user.controller import require_admin_access
@@ -81,6 +83,43 @@ async def admin_get_payment_plans(
         raise
     except Exception as e:
         logger.error(f"Failed to fetch payment plans for admin: {e}")
+        raise BadRequestException(str(e))
+
+
+@router.get("/pricing", response_model=ReturnType[ProPricingResponse], status_code=200)
+@router.get("/pro", response_model=ReturnType[ProPricingResponse], status_code=200)
+async def get_pro_subscription_pricing(
+    service: PaymentPlanService = Depends(get_payment_plan_service),
+) -> ReturnType[ProPricingResponse]:
+    """Get monthly (₦1,000) and annual (₦10,000) Pro subscription pricing options with discount details."""
+    try:
+        return await service.get_pro_pricing()
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch Pro subscription pricing: {e}")
+        raise BadRequestException(str(e))
+
+
+@router.post("/seed", response_model=ReturnType[list[PaymentPlanResponse]], status_code=200)
+@admin_payment_plans_router.post("/seed", response_model=ReturnType[list[PaymentPlanResponse]], status_code=200)
+async def seed_pro_payment_plans(
+    sync_prices: bool = Query(False, description="Also sync existing default plan amounts to ₦1,000 monthly / ₦10,000 annual"),
+    _admin: dict = Depends(require_admin_access),
+    service: PaymentPlanService = Depends(get_payment_plan_service),
+) -> ReturnType[list[PaymentPlanResponse]]:
+    """Admin-only endpoint to idempotently seed the default Pro Monthly and Pro Annual plans."""
+    try:
+        plans = await service.seed_default_pro_plans(sync_prices=sync_prices)
+        return ReturnType[list[PaymentPlanResponse]](
+            success=True,
+            message="Default Pro subscription plans seeded successfully",
+            data=[enrich_payment_plan_response(p) for p in plans],
+        )
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to seed Pro payment plans: {e}")
         raise BadRequestException(str(e))
 
 

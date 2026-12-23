@@ -11,7 +11,12 @@ from common.exceptions.forbidden_exception import ForbiddenException
 from common.logger import logger
 from common.services.auth import verify_access_token
 from models.admin_model import Admin
-from modules.user.schema import UserBestScoreResponse, UserDetailResponse, UserListItemResponse
+from modules.user.schema import (
+    SendUserEmailPayload,
+    UserBestScoreResponse,
+    UserDetailResponse,
+    UserListItemResponse,
+)
 from modules.user.service import (
     UserManagementService,
     get_user_management_service,
@@ -90,6 +95,31 @@ async def get_all_users(
         raise
     except Exception as e:
         logger.error(f"Failed to fetch users: {e}")
+        raise BadRequestException(str(e))
+
+
+# 1b. Send email to specific users or all active users on the platform
+@router.post("/send_message", response_model=ReturnType[str], status_code=200)
+@admin_users_router.post("/send_message", response_model=ReturnType[str], status_code=200)
+async def send_email_to_users(
+    payload: SendUserEmailPayload,
+    _admin: dict = Depends(require_admin_access),
+    service: UserManagementService = Depends(get_user_management_service),
+) -> ReturnType[str]:
+    """
+    Admin-only endpoint to send an email to a list of users.
+    If the emails list is empty, sends the message to all active users on the platform.
+    """
+    try:
+        return await service.send_email_to_users(
+            emails=payload.emails,
+            message=payload.message,
+            subject=payload.subject,
+        )
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to send email to users: {e}")
         raise BadRequestException(str(e))
 
 

@@ -49,8 +49,20 @@ class QuestionSingleResponse(BaseModel):
 
 class QuestionMultipleResponse(BaseModel):
     subject: str | None = None
+    topic: str | None = None
     status: int | None = 200
     data: list[QuestionItem]
+
+
+class TopicSummary(BaseModel):
+    name: str
+    question_count: int = 0
+
+
+class SubjectTopicsResponse(BaseModel):
+    subject: str
+    topics: list[TopicSummary] = Field(default_factory=list)
+    total_topics: int = 0
 
 
 class CreateCustomQuestion(BaseModel):

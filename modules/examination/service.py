@@ -26,7 +26,9 @@ from modules.questions.service import (
 from modules.questions.schema import QuestionItem
 from modules.badges.schema import BadgeResponse
 from modules.badges.service import BadgeService
+from modules.notifications.service import NotificationService
 from modules.examination.schema import (
+    AddExamQuestionsRequest,
     CreateExamination,
     UpdateExamination,
     ExaminationReturn,
@@ -394,6 +396,7 @@ class ExaminationService:
         count_per_subject: int,
         exam_type: str | None = None,
         exam_year: str | None = None,
+        topic: str | None = None,
     ) -> list[int]:
         """
         Efficiently fetches question IDs for each subject based on count_per_subject.
@@ -439,6 +442,9 @@ class ExaminationService:
                 Question.isDeleted == False,
                 subj_condition,
             ]
+            clean_topic = topic.strip().lower() if topic and topic.strip() else None
+            if clean_topic:
+                base_filters.append(func.lower(func.trim(Question.topic)) == clean_topic)
             if type_variants:
                 base_filters.append(func.lower(Question.examtype).in_(type_variants))
 
@@ -483,6 +489,8 @@ class ExaminationService:
                     Question.isDeleted == False,
                     subj_condition,
                 ]
+                if clean_topic:
+                    filters_q3.append(func.lower(func.trim(Question.topic)) == clean_topic)
                 exclude_ids = list(all_ids) + list(subj_ids)
                 if exclude_ids:
                     filters_q3.append(Question.id.not_in(exclude_ids))
@@ -538,6 +546,7 @@ class ExaminationService:
                 count_per_subject=count_per_subject,
                 exam_type=exam_type_str,
                 exam_year=body.exam_year,
+                topic=body.topic,
             )
         elif body.questions_ids:
             raw_questions_ids = list(body.questions_ids)
@@ -673,7 +682,10 @@ class ExaminationService:
         if body.total_questions_failed is not None:
             examination.total_questions_failed = body.total_questions_failed
         if body.questions_ids is not None:
-            examination.questions_ids = body.questions_ids
+            examination.questions_ids = list(body.questions_ids)
+            flag_modified(examination, "questions_ids")
+            if body.total_question is None:
+                examination.total_question = len(examination.questions_ids)
         if body.correct_questions is not None:
             examination.correct_questions = body.correct_questions
         if body.failed_questions is not None:
@@ -694,10 +706,12 @@ class ExaminationService:
         await self.db.commit()
         await self.db.refresh(examination)
         logger.info(f"Examination updated with id={id}")
+        ret_data = ExaminationReturn.model_validate(examination)
+        ret_data.questions = await self._resolve_examination_questions(examination)
         return ReturnType[ExaminationReturn](
             success=True,
             message="Examination updated successfully",
-            data=ExaminationReturn.model_validate(examination),
+            data=ret_data,
         )
 
     async def get_user_examinations(
@@ -780,6 +794,242 @@ class ExaminationService:
             ),
         )
 
+    async def _resolve_examination_questions(
+        self, examination: Examination
+    ) -> list[QuestionItem]:
+        """Loads all active Question items attached to an examination in their saved order."""
+        raw_ids = list(examination.questions_ids or [])
+        if not raw_ids or not self.db:
+            return []
+
+        unique_ids = list(dict.fromkeys(raw_ids))
+        q_stmt = select(Question).where(
+            Question.id.in_(unique_ids),
+            Question.isDeleted == False,
+        )
+        questions = list((await self.db.execute(q_stmt)).scalars().all())
+
+        found_ids = {q.id for q in questions}
+        missing_ids = [qid for qid in unique_ids if qid not in found_ids]
+        if missing_ids:
+            ext_stmt = select(Question).where(
+                Question.external_id.in_(missing_ids),
+                Question.isDeleted == False,
+            )
+            questions.extend((await self.db.execute(ext_stmt)).scalars().all())
+
+        by_id: dict[int, QuestionItem] = {}
+        for q in questions:
+            item = QuestionsService._to_question_item(q)
+            by_id[q.id] = item
+            if q.external_id is not None and q.external_id not in by_id:
+                by_id[q.external_id] = item
+
+        ordered: list[QuestionItem] = []
+        seen: set[int] = set()
+        for qid in raw_ids:
+            item = by_id.get(qid)
+            if item is not None:
+                canonical_id = int(item.id)
+                if canonical_id not in seen:
+                    seen.add(canonical_id)
+                    ordered.append(item)
+        return ordered
+
+    async def get_examination_questions(
+        self, id: uuid.UUID
+    ) -> ReturnType[list[QuestionItem]]:
+        """Returns the full list of questions associated with an examination."""
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+
+        stmt = select(Examination).where(Examination.id == id, Examination.isDeleted == False)
+        examination = (await self.db.execute(stmt)).scalars().first()
+        if not examination:
+            logger.error(f"Examination not found with id={id}")
+            raise NotFoundException(f"Examination with id {id} not found")
+
+        questions = await self._resolve_examination_questions(examination)
+        return ReturnType[list[QuestionItem]](
+            success=True,
+            message="Examination questions fetched successfully",
+            data=questions,
+        )
+
+    async def add_questions_to_examination(
+        self, id: uuid.UUID, body: AddExamQuestionsRequest
+    ) -> ReturnType[ExaminationReturn]:
+        """
+        Admin operation to attach existing question IDs and/or create new questions
+        directly against a specific examination.
+        """
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+
+        stmt = (
+            select(Examination)
+            .options(selectinload(Examination.answers))
+            .where(Examination.id == id, Examination.isDeleted == False)
+        )
+        examination = (await self.db.execute(stmt)).scalars().first()
+        if not examination:
+            logger.error(f"Examination not found with id={id}")
+            raise NotFoundException(f"Examination with id {id} not found")
+
+        provided_ids = list(body.question_ids or [])
+        provided_new_questions = list(body.questions or [])
+        if not provided_ids and not provided_new_questions:
+            raise BadRequestException(
+                "At least one of 'question_ids' or 'questions' must be provided"
+            )
+
+        resolved_new_ids: list[int] = []
+
+        # 1. Validate & resolve existing question IDs
+        if provided_ids:
+            unique_req_ids = list(dict.fromkeys(provided_ids))
+            q_stmt = select(Question).where(
+                Question.id.in_(unique_req_ids),
+                Question.isDeleted == False,
+            )
+            found_questions = list((await self.db.execute(q_stmt)).scalars().all())
+            id_map: dict[int, int] = {q.id: q.id for q in found_questions}
+
+            unresolved = [qid for qid in unique_req_ids if qid not in id_map]
+            if unresolved:
+                ext_stmt = select(Question).where(
+                    Question.external_id.in_(unresolved),
+                    Question.isDeleted == False,
+                )
+                ext_questions = list((await self.db.execute(ext_stmt)).scalars().all())
+                for q in ext_questions:
+                    if q.external_id is not None and q.external_id not in id_map:
+                        id_map[q.external_id] = q.id
+
+            missing = [qid for qid in unique_req_ids if qid not in id_map]
+            if missing:
+                raise BadRequestException(
+                    f"Question(s) not found or deleted: {', '.join(str(m) for m in missing)}"
+                )
+
+            for qid in provided_ids:
+                canonical_qid = id_map[qid]
+                if canonical_qid not in resolved_new_ids:
+                    resolved_new_ids.append(canonical_qid)
+
+        # 2. Create any inline custom questions and attach their IDs
+        if provided_new_questions:
+            default_subject = (examination.subjects[0] if examination.subjects else None)
+            default_examtype = (
+                examination.exam_type.lower() if examination.exam_type else None
+            )
+            default_examyear = examination.exam_year
+
+            created_objs: list[Question] = []
+            for q_body in provided_new_questions:
+                option_data = (
+                    q_body.option.model_dump()
+                    if hasattr(q_body.option, "model_dump")
+                    else q_body.option
+                )
+                q_obj = Question(
+                    subject=q_body.subject or default_subject,
+                    question=q_body.question,
+                    option=option_data,
+                    section=q_body.section,
+                    image=q_body.image,
+                    answer=q_body.answer,
+                    solution=q_body.solution,
+                    examtype=q_body.examtype or default_examtype,
+                    examyear=q_body.examyear or default_examyear,
+                    has_passage=q_body.has_passage,
+                    category=q_body.category or q_body.subject or default_subject,
+                    topic=q_body.topic,
+                )
+                created_objs.append(q_obj)
+
+            self.db.add_all(created_objs)
+            await self.db.flush()
+            for q_obj in created_objs:
+                if q_obj.id not in resolved_new_ids:
+                    resolved_new_ids.append(q_obj.id)
+
+        # 3. Merge or replace examination.questions_ids
+        if body.replace:
+            final_ids = list(dict.fromkeys(resolved_new_ids))
+        else:
+            existing_ids = list(examination.questions_ids or [])
+            final_ids = list(existing_ids)
+            existing_set = set(existing_ids)
+            for qid in resolved_new_ids:
+                if qid not in existing_set:
+                    final_ids.append(qid)
+                    existing_set.add(qid)
+
+        examination.questions_ids = final_ids
+        examination.total_question = len(final_ids)
+        examination.updated_at = datetime.now(timezone.utc)
+        flag_modified(examination, "questions_ids")
+
+        await self.db.commit()
+        await self.db.refresh(examination)
+
+        hydrated_questions = await self._resolve_examination_questions(examination)
+        ret_data = ExaminationReturn.model_validate(examination)
+        ret_data.questions = hydrated_questions
+
+        logger.info(
+            f"Added {len(resolved_new_ids)} question(s) to examination_id={examination.id} "
+            f"(total now: {len(final_ids)}, replace={body.replace})"
+        )
+        return ReturnType[ExaminationReturn](
+            success=True,
+            message=f"Successfully saved {len(resolved_new_ids)} question(s) to examination",
+            data=ret_data,
+        )
+
+    async def remove_question_from_examination(
+        self, id: uuid.UUID, question_id: int
+    ) -> ReturnType[ExaminationReturn]:
+        """Admin operation to remove a specific question from an examination."""
+        if not self.db:
+            raise BadRequestException("Database session not initialized")
+
+        stmt = (
+            select(Examination)
+            .options(selectinload(Examination.answers))
+            .where(Examination.id == id, Examination.isDeleted == False)
+        )
+        examination = (await self.db.execute(stmt)).scalars().first()
+        if not examination:
+            logger.error(f"Examination not found with id={id}")
+            raise NotFoundException(f"Examination with id {id} not found")
+
+        existing_ids = list(examination.questions_ids or [])
+        if question_id not in existing_ids:
+            raise NotFoundException(
+                f"Question {question_id} is not attached to examination {id}"
+            )
+
+        updated_ids = [qid for qid in existing_ids if qid != question_id]
+        examination.questions_ids = updated_ids
+        examination.total_question = len(updated_ids)
+        examination.updated_at = datetime.now(timezone.utc)
+        flag_modified(examination, "questions_ids")
+
+        await self.db.commit()
+        await self.db.refresh(examination)
+
+        ret_data = ExaminationReturn.model_validate(examination)
+        ret_data.questions = await self._resolve_examination_questions(examination)
+
+        logger.info(f"Removed question_id={question_id} from examination_id={examination.id}")
+        return ReturnType[ExaminationReturn](
+            success=True,
+            message="Question removed from examination successfully",
+            data=ret_data,
+        )
+
     async def get_examination_by_id(
         self, id: uuid.UUID
     ) -> ReturnType[ExaminationReturn]:
@@ -795,12 +1045,15 @@ class ExaminationService:
         examination = result.scalars().first()
         if not examination:
             logger.error(f"Examination not found with id={id}")
-            raise BadRequestException(f"Examination with id {id} not found")
+            raise NotFoundException(f"Examination with id {id} not found")
+
+        ret_data = ExaminationReturn.model_validate(examination)
+        ret_data.questions = await self._resolve_examination_questions(examination)
 
         return ReturnType[ExaminationReturn](
             success=True,
             message="Examination fetched successfully",
-            data=ExaminationReturn.model_validate(examination),
+            data=ret_data,
         )
 
     async def delete_examination(
@@ -818,11 +1071,12 @@ class ExaminationService:
         examination = result.scalars().first()
         if not examination:
             logger.error(f"Examination not found with id={id}")
-            raise BadRequestException(f"Examination with id {id} not found")
+            raise NotFoundException(f"Examination with id {id} not found")
 
-        now = func.now()
+        now = datetime.now(timezone.utc)
         examination.isDeleted = True
         examination.deleted_at = now
+        examination.updated_at = now
         for answer in examination.answers:
             if not answer.isDeleted:
                 answer.isDeleted = True
@@ -1213,6 +1467,23 @@ class ExaminationService:
 
         badge_service = BadgeService(self.db)
         newly_awarded = await badge_service.check_and_award_exam_badges(examination.user_id)
+
+        # Trigger exam completion notification for the user
+        try:
+            exam_title = _build_exam_title(
+                examination.exam_type,
+                examination.type,
+                [_format_subject_display_name(s) for s in (examination.subjects or [])],
+            )
+            score_label = f"{score}/400" if is_jamb else f"{score}%"
+            await NotificationService(self.db).trigger_notification(
+                title=f"{exam_title} Completed",
+                body=f"You completed your {exam_title} with a score of {score_label}. View your analytics to review missed topics!",
+                user_id=examination.user_id,
+                is_for_admin=False,
+            )
+        except Exception as notif_err:
+            logger.error(f"Failed to trigger exam completion notification: {notif_err}")
 
         logger.info(
             f"Ended examination_id={examination.id}, is_jamb={is_jamb}, score={score}, "

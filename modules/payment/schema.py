@@ -12,6 +12,10 @@ class CreatePaymentRequest(BaseModel):
         ...,
         validation_alias=AliasChoices("payment_plan_id", "paymentPlanId"),
     )
+    callback_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("callback_url", "callbackUrl"),
+    )
 
 
 class PaymentUserSummary(BaseModel):
@@ -28,6 +32,12 @@ class PaymentResponse(BaseModel):
     id: uuid.UUID
     user_id: uuid.UUID
     payment_plan_id: uuid.UUID
+    amount: float | None = None
+    amount_kobo: int | None = None
+    currency: str = "NGN"
+    reference: str | None = None
+    authorization_url: str | None = None
+    access_code: str | None = None
     status: PaymentStatus
     payment_plan: PaymentPlanResponse | None = None
     created_at: datetime | None = None

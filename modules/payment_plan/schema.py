@@ -30,8 +30,23 @@ class PaymentPlanResponse(BaseModel):
     benefits: list[str]
     duration: PlanDuration
     amount: float
+    currency: str = "NGN"
+    billing_cycle: str = "monthly"
+    formatted_price: str = ""
+    monthly_equivalent: float = 0.0
+    original_amount: float | None = None
+    discount_amount: float = 0.0
+    discount_percentage: float = 0.0
+    discount_label: str | None = None
     is_active: bool
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ProPricingResponse(BaseModel):
+    currency: str = "NGN"
+    monthly: PaymentPlanResponse | None = None
+    annual: PaymentPlanResponse | None = None
+    plans: list[PaymentPlanResponse] = Field(default_factory=list)

@@ -11,6 +11,7 @@ from modules.badges.schema import (
     CreateBadge,
     UpdateBadge,
     UserBadgeDetailResponse,
+    UserDashboardBadgesResponse,
 )
 from modules.badges.service import BadgeService, get_badge_service
 
@@ -55,14 +56,32 @@ async def seed_default_badges(
         raise BadRequestException(str(e))
 
 
+@router.get("/dashboard", response_model=ReturnType[UserDashboardBadgesResponse], status_code=200)
+@router.get("/me/dashboard", response_model=ReturnType[UserDashboardBadgesResponse], status_code=200)
+async def get_my_dashboard_badges(
+    auth_data: dict = Depends(verify_access_token),
+    service: BadgeService = Depends(get_badge_service),
+) -> ReturnType[UserDashboardBadgesResponse]:
+    """Returns both unlocked and locked badges for the authenticated user's dashboard."""
+    try:
+        user_id = uuid.UUID(str(auth_data.get("sub")))
+        return await service.get_user_dashboard_badges(user_id)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to fetch current user dashboard badges: " + str(e))
+        raise BadRequestException(str(e))
+
+
 @router.get("/me", response_model=ReturnType[list[UserBadgeDetailResponse]], status_code=200)
 async def get_my_badges(
+    include_locked: bool = Query(True, description="Include locked badges alongside unlocked badges"),
     auth_data: dict = Depends(verify_access_token),
     service: BadgeService = Depends(get_badge_service),
 ) -> ReturnType[list[UserBadgeDetailResponse]]:
     try:
         user_id = uuid.UUID(str(auth_data.get("sub")))
-        return await service.get_user_badges(user_id)
+        return await service.get_user_badges(user_id, include_locked=include_locked)
     except APIException:
         raise
     except Exception as e:
@@ -70,13 +89,29 @@ async def get_my_badges(
         raise BadRequestException(str(e))
 
 
+@router.get("/user/{user_id}/dashboard", response_model=ReturnType[UserDashboardBadgesResponse], status_code=200)
+async def get_user_dashboard_badges(
+    user_id: uuid.UUID = Path(..., description="User ID"),
+    service: BadgeService = Depends(get_badge_service),
+) -> ReturnType[UserDashboardBadgesResponse]:
+    """Returns both unlocked and locked badges for a specific user's dashboard."""
+    try:
+        return await service.get_user_dashboard_badges(user_id)
+    except APIException:
+        raise
+    except Exception as e:
+        logger.error("Failed to fetch user dashboard badges: " + str(e))
+        raise BadRequestException(str(e))
+
+
 @router.get("/user/{user_id}", response_model=ReturnType[list[UserBadgeDetailResponse]], status_code=200)
 async def get_user_badges(
     user_id: uuid.UUID = Path(..., description="User ID"),
+    include_locked: bool = Query(True, description="Include locked badges alongside unlocked badges"),
     service: BadgeService = Depends(get_badge_service),
 ) -> ReturnType[list[UserBadgeDetailResponse]]:
     try:
-        return await service.get_user_badges(user_id)
+        return await service.get_user_badges(user_id, include_locked=include_locked)
     except APIException:
         raise
     except Exception as e:

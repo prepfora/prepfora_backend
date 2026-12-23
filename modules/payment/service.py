@@ -20,13 +20,17 @@ from common.logger import logger
 from models.payment_model import Payment, PaymentStatus
 from models.payment_plan_model import PaymentPlan, PlanDuration
 from models.user_model import User
+from modules.notifications.service import NotificationService
 from modules.payment.schema import (
     AdminPaymentResponse,
     CreatePaymentRequest,
     PaymentResponse,
+    PaymentUserSummary,
     VerifyPaymentResponse,
 )
+from modules.payment_plan.service import enrich_payment_plan_response
 
+PAYSTACK_INITIALIZE_URL = "https://api.paystack.co/transaction/initialize"
 PAYSTACK_VERIFY_URL = "https://api.paystack.co/transaction/verify/{reference}"
 
 
@@ -38,11 +42,78 @@ def _add_months(dt: datetime, months: int) -> datetime:
     return dt.replace(year=year, month=month, day=day)
 
 
-def _calculate_plan_expiry(duration: PlanDuration, now: datetime | None = None) -> datetime:
+def _calculate_plan_expiry(
+    duration: PlanDuration,
+    now: datetime | None = None,
+    current_expiry: datetime | None = None,
+) -> datetime:
     base = now or datetime.now(timezone.utc)
+    if current_expiry is not None:
+        exp_utc = (
+            current_expiry.replace(tzinfo=timezone.utc)
+            if current_expiry.tzinfo is None
+            else current_expiry.astimezone(timezone.utc)
+        )
+        if exp_utc > base:
+            base = exp_utc
     if duration == PlanDuration.monthly:
         return _add_months(base, 1)
     return _add_months(base, 12)
+
+
+def _serialize_payment(
+    payment: Payment,
+    *,
+    authorization_url: str | None = None,
+    access_code: str | None = None,
+) -> PaymentResponse:
+    resolved_amount = (
+        float(payment.amount)
+        if payment.amount is not None
+        else (float(payment.payment_plan.amount) if payment.payment_plan else None)
+    )
+    amount_kobo = int(round(resolved_amount * 100)) if resolved_amount is not None else None
+    plan_resp = (
+        enrich_payment_plan_response(payment.payment_plan)
+        if payment.payment_plan is not None
+        else None
+    )
+    return PaymentResponse(
+        id=payment.id,
+        user_id=payment.user_id,
+        payment_plan_id=payment.payment_plan_id,
+        amount=resolved_amount,
+        amount_kobo=amount_kobo,
+        currency="NGN",
+        reference=str(payment.id),
+        authorization_url=authorization_url,
+        access_code=access_code,
+        status=payment.status,
+        payment_plan=plan_resp,
+        created_at=payment.created_at,
+        updated_at=payment.updated_at,
+    )
+
+
+def _serialize_verify_payment(payment: Payment) -> VerifyPaymentResponse:
+    base = _serialize_payment(payment)
+    return VerifyPaymentResponse(
+        **base.model_dump(),
+        plan_expiry_date=payment.user.plan_expiry_date if payment.user else None,
+    )
+
+
+def _serialize_admin_payment(payment: Payment) -> AdminPaymentResponse:
+    base = _serialize_payment(payment)
+    user_summary = (
+        PaymentUserSummary.model_validate(payment.user)
+        if payment.user is not None
+        else None
+    )
+    return AdminPaymentResponse(
+        **base.model_dump(),
+        user=user_summary,
+    )
 
 
 class PaymentService:
@@ -70,9 +141,11 @@ class PaymentService:
             if not plan.is_active:
                 raise BadRequestException("Selected payment plan is not active")
 
+            charged_amount = float(plan.amount)
             payment = Payment(
                 user_id=user_id,
                 payment_plan_id=plan.id,
+                amount=charged_amount,
                 status=PaymentStatus.pending,
             )
             self.db.add(payment)
@@ -86,10 +159,63 @@ class PaymentService:
             )
             created_payment = (await self.db.execute(stmt)).scalar_one()
 
+            authorization_url: str | None = None
+            access_code: str | None = None
+
+            # Initialize Paystack transaction with exact selected plan amount (in kobo)
+            if settings.paystack_secret_key and charged_amount > 0:
+                amount_kobo = int(round(charged_amount * 100))
+                init_body: dict = {
+                    "email": user.email,
+                    "amount": amount_kobo,
+                    "reference": str(created_payment.id),
+                    "currency": "NGN",
+                    "metadata": {
+                        "payment_id": str(created_payment.id),
+                        "payment_plan_id": str(plan.id),
+                        "plan_name": plan.name,
+                        "duration": plan.duration.value,
+                        "user_id": str(user.id),
+                    },
+                }
+                if payload.callback_url and payload.callback_url.strip():
+                    init_body["callback_url"] = payload.callback_url.strip()
+
+                try:
+                    headers = {
+                        "Authorization": f"Bearer {settings.paystack_secret_key}",
+                        "Content-Type": "application/json",
+                    }
+                    async with httpx.AsyncClient(timeout=15.0) as client:
+                        resp = await client.post(
+                            PAYSTACK_INITIALIZE_URL,
+                            json=init_body,
+                            headers=headers,
+                        )
+                    if resp.status_code == 200:
+                        init_resp = resp.json()
+                        if init_resp.get("status") is True:
+                            init_data = init_resp.get("data") or {}
+                            authorization_url = init_data.get("authorization_url")
+                            access_code = init_data.get("access_code")
+                    else:
+                        logger.warning(
+                            f"Paystack initialize returned HTTP {resp.status_code} "
+                            f"for payment {created_payment.id}: {resp.text}"
+                        )
+                except Exception as init_err:
+                    logger.warning(
+                        f"Could not initialize Paystack checkout for payment {created_payment.id}: {init_err}"
+                    )
+
             return ReturnType[PaymentResponse](
                 success=True,
                 message="Payment created successfully",
-                data=PaymentResponse.model_validate(created_payment),
+                data=_serialize_payment(
+                    created_payment,
+                    authorization_url=authorization_url,
+                    access_code=access_code,
+                ),
             )
         except APIException:
             await self.db.rollback()
@@ -122,12 +248,10 @@ class PaymentService:
                 raise ForbiddenException("You are not authorized to verify this payment")
 
             if payment.status == PaymentStatus.verified:
-                response_data = VerifyPaymentResponse.model_validate(payment)
-                response_data.plan_expiry_date = payment.user.plan_expiry_date if payment.user else None
                 return ReturnType[VerifyPaymentResponse](
                     success=True,
                     message="Payment already verified",
-                    data=response_data,
+                    data=_serialize_verify_payment(payment),
                 )
 
             if not settings.paystack_secret_key:
@@ -152,33 +276,84 @@ class PaymentService:
             tx_status = str(tx_data.get("status", "")).lower()
 
             if paystack_ok and tx_status == "success":
+                expected_amount = (
+                    float(payment.amount)
+                    if payment.amount is not None
+                    else (float(payment.payment_plan.amount) if payment.payment_plan else 0.0)
+                )
+                expected_kobo = int(round(expected_amount * 100))
+                paid_kobo = tx_data.get("amount")
+
+                if paid_kobo is not None and int(paid_kobo) < expected_kobo:
+                    payment.status = PaymentStatus.failed
+                    payment.updated_at = now
+                    await self.db.commit()
+                    await self.db.refresh(payment)
+                    logger.warning(
+                        f"Payment {payment.id} amount mismatch: paid={paid_kobo} kobo, "
+                        f"expected={expected_kobo} kobo"
+                    )
+                    return ReturnType[VerifyPaymentResponse](
+                        success=False,
+                        message="Paid amount does not match the selected subscription plan price",
+                        data=_serialize_verify_payment(payment),
+                    )
+
+                if payment.amount is None and expected_amount > 0:
+                    payment.amount = expected_amount
+
                 payment.status = PaymentStatus.verified
                 payment.updated_at = now
                 if payment.user and payment.payment_plan:
                     payment.user.plan_expiry_date = _calculate_plan_expiry(
                         payment.payment_plan.duration,
                         now=now,
+                        current_expiry=payment.user.plan_expiry_date,
                     )
                     payment.user.updated_at = now
 
                 await self.db.commit()
                 await self.db.refresh(payment)
 
-                response_data = VerifyPaymentResponse.model_validate(payment)
-                response_data.plan_expiry_date = payment.user.plan_expiry_date if payment.user else None
+                # Notify user and admins of successful Pro subscription payment
+                try:
+                    notif_service = NotificationService(self.db)
+                    plan_name = payment.payment_plan.name if payment.payment_plan else "Pro"
+                    expiry_str = (
+                        payment.user.plan_expiry_date.strftime("%B %d, %Y")
+                        if payment.user and payment.user.plan_expiry_date
+                        else ""
+                    )
+                    await notif_service.trigger_notification(
+                        title=f"{plan_name} Subscription Activated",
+                        body=(
+                            f"Your payment of ₦{expected_amount:,.0f} for {plan_name} was successful."
+                            + (f" Your Pro access is active until {expiry_str}." if expiry_str else "")
+                        ),
+                        user_id=payment.user_id,
+                        is_for_admin=False,
+                    )
+                    user_email = payment.user.email if payment.user else str(payment.user_id)
+                    await notif_service.trigger_notification(
+                        title=f"New Subscription Payment: {plan_name}",
+                        body=f"{user_email} subscribed to {plan_name} (₦{expected_amount:,.0f}).",
+                        user_id=None,
+                        is_for_admin=True,
+                    )
+                except Exception as notif_err:
+                    logger.error(f"Failed to trigger payment notification for {payment.id}: {notif_err}")
+
                 return ReturnType[VerifyPaymentResponse](
                     success=True,
                     message="Payment verified successfully",
-                    data=response_data,
+                    data=_serialize_verify_payment(payment),
                 )
 
             if paystack_ok and tx_status in {"pending", "ongoing", "queued"}:
-                response_data = VerifyPaymentResponse.model_validate(payment)
-                response_data.plan_expiry_date = payment.user.plan_expiry_date if payment.user else None
                 return ReturnType[VerifyPaymentResponse](
                     success=False,
                     message=f"Payment is still {tx_status}",
-                    data=response_data,
+                    data=_serialize_verify_payment(payment),
                 )
 
             # Verification failed on Paystack
@@ -188,12 +363,10 @@ class PaymentService:
             await self.db.refresh(payment)
 
             failure_message = body.get("message") or "Payment verification failed"
-            response_data = VerifyPaymentResponse.model_validate(payment)
-            response_data.plan_expiry_date = payment.user.plan_expiry_date if payment.user else None
             return ReturnType[VerifyPaymentResponse](
                 success=False,
                 message=failure_message,
-                data=response_data,
+                data=_serialize_verify_payment(payment),
             )
         except APIException:
             await self.db.rollback()
@@ -257,7 +430,7 @@ class PaymentService:
             return ReturnType[list[PaymentResponse]](
                 success=True,
                 message="User payments retrieved successfully",
-                data=[PaymentResponse.model_validate(p) for p in payments],
+                data=[_serialize_payment(p) for p in payments],
                 pagination=Pagination(total=total, page=page, per_page=limit),
             )
         except APIException:
@@ -329,7 +502,7 @@ class PaymentService:
             return ReturnType[list[AdminPaymentResponse]](
                 success=True,
                 message="All payments retrieved successfully",
-                data=[AdminPaymentResponse.model_validate(p) for p in payments],
+                data=[_serialize_admin_payment(p) for p in payments],
                 pagination=Pagination(total=total, page=page, per_page=limit),
             )
         except APIException:

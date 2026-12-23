@@ -20,6 +20,7 @@ from models.user_model import User
 from models.otp_model import Otp
 from models.affiliate_model import Affiliate
 from modules.badges.service import BadgeService
+from modules.notifications.service import NotificationService
 from modules.user_auth.schema import (
     CreateUser,
     UpdateUser,
@@ -106,6 +107,17 @@ class UserService:
                 )
             except Exception as mail_err:
                 logger.error("Failed to send OTP email during registration: " + str(mail_err))
+
+            # Trigger welcome notification for the newly registered user
+            try:
+                await NotificationService(self.db).trigger_notification(
+                    title="Welcome to Prepfora!",
+                    body="Your account has been created. Complete your profile and start practicing to earn badges!",
+                    user_id=user.id,
+                    is_for_admin=False,
+                )
+            except Exception as notif_err:
+                logger.error("Failed to trigger welcome notification during registration: " + str(notif_err))
 
             return ReturnType[UserResponse](
                 success=True,
@@ -276,6 +288,16 @@ class UserService:
                 self.db.add(user)
                 await self.db.commit()
                 await self.db.refresh(user)
+
+                try:
+                    await NotificationService(self.db).trigger_notification(
+                        title="Welcome to Prepfora!",
+                        body="Your account is ready. Complete your profile and start practicing to earn badges!",
+                        user_id=user.id,
+                        is_for_admin=False,
+                    )
+                except Exception as notif_err:
+                    logger.error("Failed to trigger welcome notification during google_auth: " + str(notif_err))
 
             # Award profile setup badge if profile is already complete
             try:

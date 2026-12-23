@@ -10,6 +10,7 @@ from common.exceptions.bad_request_exception import BadRequestException
 from common.exceptions.internal_server_exception import InternalServerException
 from common.exceptions.not_found_expection import NotFoundException
 from common.logger import logger
+from common.services.event_emitters import Send_Email_Payload, ee
 from models.badge_model import Badge
 from models.examination_model import Examination
 from models.user_badge_model import UserBadge
@@ -234,6 +235,61 @@ class UserManagementService:
             raise
         except Exception as e:
             logger.error(f"Error in get_user_best_score: {e}")
+            raise InternalServerException(str(e))
+
+    async def send_email_to_users(
+        self,
+        emails: list[str],
+        message: str,
+        subject: str,
+    ) -> ReturnType[str]:
+        """
+        Sends an email to the provided list of user emails.
+        If the email list is empty, fetches all active (non-deleted) platform users and sends to them.
+        """
+        try:
+            raw_emails = [e.strip() for e in (emails or []) if e and e.strip()]
+
+            if not raw_emails:
+                logger.info("No emails provided, fetching all active platform user emails")
+                stmt = select(User.email).where(
+                    User.isDeleted == False,
+                    User.email.is_not(None),
+                )
+                result = await self.db.execute(stmt)
+                raw_emails = [e.strip() for e in result.scalars().all() if e and e.strip()]
+
+                if not raw_emails:
+                    logger.info("No active users found on the platform")
+                    raise BadRequestException("No active users found to send email to")
+
+            # Deduplicate emails case-insensitively while preserving order
+            seen: set[str] = set()
+            recipient_emails: list[str] = []
+            for email in raw_emails:
+                key = email.lower()
+                if key not in seen:
+                    seen.add(key)
+                    recipient_emails.append(email)
+
+            payload = Send_Email_Payload(
+                emails=recipient_emails,
+                message=message,
+                subject=subject,
+            )
+            ee.emit("send_emails", payload)
+
+            msg = f"Email sent successfully to {len(recipient_emails)} recipient(s)"
+            logger.info(msg)
+            return ReturnType[str](
+                success=True,
+                message=msg,
+                data=msg,
+            )
+        except BadRequestException:
+            raise
+        except Exception as e:
+            logger.error(f"Error in send_email_to_users: {e}")
             raise InternalServerException(str(e))
 
 

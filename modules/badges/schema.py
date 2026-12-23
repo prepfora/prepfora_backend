@@ -1,6 +1,7 @@
-import uuid
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from typing import Literal
+import uuid
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CreateBadge(BaseModel):
@@ -40,3 +41,15 @@ class UserBadgeDetailResponse(BaseModel):
 
     badge: BadgeResponse
     earned_at: datetime | None = None
+    unlocked: bool = True
+    is_locked: bool = False
+    status: Literal["unlocked", "locked"] = "unlocked"
+
+
+class UserDashboardBadgesResponse(BaseModel):
+    total_badges: int = 0
+    unlocked_count: int = 0
+    locked_count: int = 0
+    unlocked_badges: list[UserBadgeDetailResponse] = Field(default_factory=list)
+    locked_badges: list[UserBadgeDetailResponse] = Field(default_factory=list)
+    badges: list[UserBadgeDetailResponse] = Field(default_factory=list)
